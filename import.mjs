@@ -345,7 +345,7 @@ function placeFeat(actor, entry, legacy, review) {
   system.level = {...system.level, taken:level};
 }
 
-async function createClass(actor, entry, review) {
+async function createClass(actor, entry, review, strict) {
   // PF2e expands system.items before Foundry fires preCreateItem. Supply just
   // the preselected features in that same batch, linked to the new class.
   // Leave all other grants to PF2e and retain the complete progression.
@@ -361,23 +361,102 @@ async function createClass(actor, entry, review) {
   const added = await actor.createEmbeddedDocuments("Item", [cls, ...children], {keepId:true});
   if (added.some(i => i.id === id)) {
     try {
-      await actor.updateEmbeddedDocuments("Item", [{_id:id, "system.items":items}]);
-    } catch { review.push("Проверьте прогрессию класса · " + entry.name); }
-    for (const child of children) {
-      if (!added.some(i => i.id === child._id)) review.push("Пропущено · " + child.name);
+      const restored = await actor.updateEmbeddedDocuments("Item", [{_id:id, "system.items":items}]);
+      if (strict && !restored?.length) throw Error();
+    } catch {
+      if (strict) throw Error();
+      review.push("Проверьте прогрессию класса · " + entry.name);
     }
-  }
+    for (const child of children) {
+      if (!added.some(i => i.id === child._id)) {
+        if (strict) throw Error();
+        review.push("Пропущено · " + child.name);
+      }
+    }
+  } else if (strict) throw Error();
   return added;
 }
 
-export async function create(plan, ActorClass, art = {}) {
-  const actor = await ActorClass.create({
+function actorData(plan, art) {
+  return {
     name:plan.name, type:"character", system:plan.system,
     ...(art.portrait ? {img:art.portrait} : {}),
     prototypeToken:{name:plan.name, actorLink:true, ...(art.token ? {texture:{src:art.token}, ring:{enabled:false}} : {})},
     flags:{[ID]:{character:plan.id, revision:plan.revision}}
-  }, {renderSheet:false});
+  };
+}
+
+export async function create(plan, ActorClass, art = {}) {
+  const actor = await ActorClass.create(actorData(plan, art), {renderSheet:false});
   if (!actor) throw Error("Foundry отменил создание актёра.");
+  return populate(actor, plan, false);
+}
+
+export function canReplace(actor, world) {
+  return world.system.id === "pf2e" && actor?.type === "character" && !actor.pack && !actor.isToken &&
+    !!actor.id && world.actors.get(actor.id) === actor && actor.canUserModify(world.user, "update");
+}
+
+export function checkTarget(target, world) {
+  if (!canReplace(target.actor, world)) throw Error("Актёр недоступен или нет права на изменение.");
+  if (JSON.stringify(target.actor.toObject()) !== target.snapshot) {
+    throw Error("Лист изменился с начала импорта. Откройте меню актёра заново.");
+  }
+}
+
+export function replacementBlocker(plan) {
+  const missing = plan.entries.some(e => ["class", "ancestry"].includes(e.kind) &&
+    !plan.matched.some(m => m.kind === e.kind));
+  if (missing) return "Не удалось найти выбранный класс или происхождение в компендиумах PF2e.";
+  if (!plan.matched.length && !plan.system.abilities) return "В пакете нет данных для замены.";
+  return "";
+}
+
+// Only write the character content. Folder, ownership, sort, document ID and
+// placed tokens stay outside the update, including during recovery.
+function content({name, img, system, items, effects, flags, prototypeToken}) {
+  return {name, img, system, items, effects, flags, prototypeToken};
+}
+
+export async function replace(plan, target, world, art = {}) {
+  const blocker = replacementBlocker(plan);
+  if (blocker) throw Error(blocker);
+  checkTarget(target, world);
+  const {actor, snapshot} = target;
+  const prior = JSON.parse(snapshot);
+  // An unpersisted document supplies the system defaults for the installed PF2e
+  // version. Never create a second world actor or change the directory entry.
+  const data = actorData(plan, art);
+  const fresh = new actor.constructor(data).toObject();
+  if (prior.system._migration) fresh.system._migration = prior.system._migration;
+  const token = {...prior.prototypeToken, name:plan.name};
+  if (art.token) {
+    token.texture = {...token.texture, src:art.token};
+    token.ring = {...token.ring, enabled:false};
+  }
+  const changes = content({
+    name:plan.name, img:art.portrait ?? prior.img, system:fresh.system, items:[], effects:[],
+    prototypeToken:token, flags:{...prior.flags, pf2e:fresh.flags?.pf2e ?? {}, [ID]:data.flags[ID]}
+  });
+  const full = {diff:false, recursive:false};
+  try {
+    if (!await actor.update(changes, {...full})) throw Error("Foundry отменил замену актёра.");
+    if (actor.items.size || actor.effects.size) throw Error("Не удалось очистить прежний лист.");
+    return await populate(actor, plan, true);
+  } catch (error) {
+    if (JSON.stringify(actor.toObject()) === snapshot) throw error;
+    try {
+      if (!canReplace(actor, world) || !await actor.update(content(JSON.parse(snapshot)), {...full})) throw Error();
+    } catch {
+      const failure = Error("Не удалось завершить замену и восстановить лист. Сохраните резервную копию.");
+      failure.backup = snapshot;
+      throw failure;
+    }
+    throw Error(error.message + " Прежний лист восстановлен.");
+  }
+}
+
+async function populate(actor, plan, strict) {
   const review = [...plan.review], castingIds = new Map();
   // Let the system grant its own features before adding the next selection.
   for (const entry of plan.matched) {
@@ -403,8 +482,9 @@ export async function create(plan, ActorClass, art = {}) {
         }
         entry.source.system.location = {value:castingIds.get(focus)};
       }
-      const added = entry.features?.length ? await createClass(actor, entry, review)
+      const added = entry.features?.length ? await createClass(actor, entry, review, strict)
         : await actor.createEmbeddedDocuments("Item", [entry.source]);
+      if (strict && !added.length) throw Error();
       if (!added.length) review.push("Пропущено · " + entry.name);
       if (entry.armorRunes && added[0]?.type === "armor") {
         const expected = entry.source.system.runes, actual = added[0].system.runes;
@@ -413,11 +493,17 @@ export async function create(plan, ActorClass, art = {}) {
           review.push("PF2e изменил руны · " + entry.name);
         }
       }
-    } catch { review.push("Не удалось добавить · " + entry.name); }
+    } catch {
+      if (strict) throw Error("Не удалось добавить «" + entry.name + "».");
+      review.push("Не удалось добавить · " + entry.name);
+    }
   }
   try {
     const hp = actor.system.attributes?.hp?.max;
     if (hp > 0) await actor.update({"system.attributes.hp.value":hp});
-  } catch { review.push("Проверьте текущие ОЗ."); }
+  } catch {
+    if (strict) throw Error("Не удалось обновить ОЗ.");
+    review.push("Проверьте текущие ОЗ.");
+  }
   return {actor, review};
 }

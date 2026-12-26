@@ -1,7 +1,8 @@
-import {ID, parse, resolve, create} from "./import.mjs";
+import {ID, parse, resolve, create, canReplace, checkTarget, replacementBlocker, replace} from "./import.mjs";
 
 const actorClass = () => CONFIG.Actor.documentClass;
-const allowed = () => game.system.id === "pf2e" && actorClass().canUserCreate(game.user);
+const allowed = target => target ? canReplace(target.actor, game)
+  : game.system.id === "pf2e" && actorClass().canUserCreate(game.user);
 const notify = message => ui.notifications.warn(message);
 const node = (tag, text = "") => {
   const item = document.createElement(tag);
@@ -29,12 +30,27 @@ Hooks.on("renderActorDirectory", (app, html) => {
   if (!header || !allowed() || header.querySelector(".foxlab-actions")) return;
   const actions = node("div");
   actions.className = "foxlab-actions";
-  actions.append(button("Из foxLab", choose), button("Из файла", pickFile));
+  actions.append(button("Из foxLab", () => choose()), button("Из файла", pickFile));
   header.append(actions);
 });
 
-function choose() {
-  if (busy || !allowed()) return;
+Hooks.on("getActorContextOptions", (app, options) => {
+  if (game.system.id !== "pf2e" || app.collection !== game.actors ||
+      options.some(option => option.name === "Import from foxLab")) return;
+  const entryActor = li => game.actors.get(li.dataset.entryId);
+  options.push({
+    name:"Import from foxLab", icon:'<i class="fa-solid fa-file-import"></i>',
+    condition:li => canReplace(entryActor(li), game),
+    callback:li => {
+      const actor = entryActor(li);
+      if (!canReplace(actor, game)) return notify("Актёр недоступен или нет права на изменение.");
+      choose({actor, snapshot:JSON.stringify(actor.toObject())});
+    }
+  });
+});
+
+function choose(target = null) {
+  if (busy || !allowed(target)) return;
   let origin;
   try {
     const site = new URL(game.settings.get(ID, "origin"));
@@ -48,26 +64,30 @@ function choose() {
     notify("Для связи с foxLab нужен HTTPS. Откройте скачанный файл персонажа.");
     return;
   }
-  if (popup && !popup.closed) { popup.focus(); return; }
+  if (popup) {
+    if (!popup.win.closed && popup.actor === target?.actor) return popup.win.focus();
+    // A previous picker must never deliver a response to a different target.
+    popup.cleanup();
+  }
   const nonce = crypto.randomUUID();
   const url = new URL("/characters", origin);
   url.searchParams.set("foundry", location.origin);
   url.searchParams.set("nonce", nonce);
   const win = window.open(url, "_blank", "popup,width=840,height=780");
   if (!win) return notify("Разрешите всплывающие окна или выберите «Из файла».");
-  popup = win;
+  popup = {win, actor:target?.actor, cleanup};
   const timer = setInterval(() => { if (win.closed) cleanup(); }, 1000);
   function cleanup() {
     window.removeEventListener("message", receive);
     clearInterval(timer);
-    if (popup === win) popup = null;
+    if (popup?.win === win) popup = null;
   }
   function receive(event) {
     if (event.origin !== origin || event.source !== win || event.data?.type !== "foxlab:character" ||
-        event.data.nonce !== nonce || busy || !allowed()) return;
+        event.data.nonce !== nonce || busy) return;
     cleanup();
     win.postMessage({type:"foxlab:received", nonce}, origin);
-    preview(event.data.payload);
+    preview(event.data.payload, target);
   }
   window.addEventListener("message", receive);
 }
@@ -106,14 +126,38 @@ function details(box, title, rows, open = false) {
   box.append(fold);
 }
 
-async function preview(raw) {
-  if (busy || !allowed()) return;
+function backupLink(target) {
+  const link = node("a", "Скачать прежний лист (.json)");
+  link.download = "actor-" + target.actor.id + "-before-foxlab.json";
+  link.href = URL.createObjectURL(new Blob([target.snapshot], {type:"application/json"}));
+  link.className = "foxlab-backup";
+  return link;
+}
+
+function attachBackup(box, target) {
+  const link = backupLink(target);
+  box.append(link);
+  box.addEventListener("close", () => URL.revokeObjectURL(link.href), {once:true});
+}
+
+async function preview(raw, target = null) {
+  if (busy) return;
+  if (!allowed(target)) return notify("Недостаточно прав для импорта или актёр недоступен.");
   busy = true;
   try {
     const data = parse(raw);
     ui.notifications.info("foxLab · Проверяю компендиумы…");
     const plan = await resolve(data, game.packs, CONFIG.PF2E?.languages);
-    const box = dialog("Импорт из foxLab");
+    if (target) checkTarget(target, game);
+    const blocker = target && replacementBlocker(plan);
+    const box = dialog(target ? "Обновление актёра из foxLab" : "Импорт из foxLab");
+    if (target) {
+      box.classList.add("foxlab-replace");
+      box.append(node("strong", "Выбранный актёр · " + target.actor.name),
+        node("p", "Будут заменены имя, характеристики, заметки листа, способности, заклинания, инвентарь и эффекты. Права, папка и связи с токенами сохранятся."));
+      attachBackup(box, target);
+      box.append(node("p", "Новый персонаж"));
+    }
     const hero = node("div");
     hero.className = "foxlab-hero";
     for (const [field, label] of [["portrait","Портрет"], ["token","Токен"]]) {
@@ -129,7 +173,7 @@ async function preview(raw) {
       " · Версия " + plan.revision), node("span", identity.map(e => e.name).join(" · ")));
     hero.append(name);
     box.append(hero);
-    const duplicate = game.actors.find(a => a.getFlag(ID, "character") === plan.id);
+    const duplicate = !target && game.actors.find(a => a.getFlag(ID, "character") === plan.id);
     if (duplicate) box.append(node("p", "В мире уже есть «" + duplicate.name + "». Будет создана отдельная копия."));
     const include = node("input");
     include.type = "checkbox";
@@ -141,12 +185,20 @@ async function preview(raw) {
         "Нет прав на загрузку файлов. Изображения будут пропущены.");
       box.append(label);
     }
+    if (target) {
+      box.append(node("p", "Если новое изображение не загружено, прежнее останется."));
+      if (plan.matched.length < plan.entries.length) {
+        box.append(node("strong", "Часть данных не найдена. При замене эти записи будут пропущены."));
+      }
+    }
     details(box, "Найдено", plan.matched.map(e => e.source.name + (e.quantity > 1 ? " × " + e.quantity : "")));
     details(box, "Проверить вручную", plan.review, true);
-    box.append(node("p", "Модуль запишет базовые модификаторы в ручном режиме. PF2e пересчитает показатели и может запросить дополнительные выборы."));
+    box.append(node("p", "PF2e пересчитает показатели по базовым модификаторам и может запросить дополнительные выборы."));
     const footer = node("footer");
     let submit = false;
-    footer.append(button("Отмена", () => box.close()), button(duplicate ? "Создать копию" : "Создать актёра", () => {
+    footer.append(button("Отмена", () => box.close()));
+    if (blocker) box.append(node("strong", blocker + " Замена недоступна."));
+    else footer.append(button(target ? "Заменить персонажа" : duplicate ? "Создать копию" : "Создать актёра", () => {
       submit = true;
       box.close();
     }));
@@ -155,7 +207,9 @@ async function preview(raw) {
       box.addEventListener("close", resolve, {once:true});
       box.showModal();
     });
-    if (!submit || !allowed()) return;
+    if (!submit) return;
+    if (target) checkTarget(target, game);
+    else if (!allowed()) return;
     const art = {};
     if (include.checked) {
       for (const slot of ["portrait","token"]) {
@@ -164,8 +218,8 @@ async function preview(raw) {
         catch { plan.review.push("Не загружено · " + (slot === "token" ? "токен" : "портрет")); }
       }
     } else if (plan.token || plan.portrait) plan.review.push("Изображения пропущены.");
-    const {actor, review} = await create(plan, actorClass(), art);
-    ui.notifications.info("foxLab · Актёр создан.");
+    const {actor, review} = target ? await replace(plan, target, game, art) : await create(plan, actorClass(), art);
+    ui.notifications.info(target ? "foxLab · Актёр обновлён." : "foxLab · Актёр создан.");
     actor.sheet.render({force:true});
     if (review.length) {
       const report = dialog("Проверьте лист");
@@ -175,7 +229,14 @@ async function preview(raw) {
       report.showModal();
     }
   } catch (error) {
-    ui.notifications.error("foxLab · " + error.message);
+    if (target && error.backup === target.snapshot) {
+      const box = dialog("Восстановление актёра");
+      box.append(node("p", error.message));
+      attachBackup(box, target);
+      box.append(node("p", "После скачивания выберите «Import Data» в меню актёра и укажите сохранённый JSON."),
+        button("Закрыть", () => box.close()));
+      box.showModal();
+    } else ui.notifications.error("foxLab · " + node("span", error.message).innerHTML);
   } finally { busy = false; }
 }
 
