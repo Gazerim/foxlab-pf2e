@@ -100,3 +100,142 @@ test("missing compendia and cancelled PF2e choices produce a report", async () =
   })});
   assert.ok(review.some(line => line.includes("Sailing Lore")));
 });
+
+const slot = (group, level) => ({group,level});
+const choice = (flag, choices) => ({key:"ChoiceSet", flag, choices});
+const awakened = {
+  ...raw, level:4, identity:{ancestry:"Awakened Animal", heritage:"Climbing Animal", class:"Psychic"},
+  choices:{animalSize:"Tiny", animalAttack:"Claw", subconsciousMind:"Precise Discipline",
+    consciousMind:"The Distant Grasp", rogueSkill:"Thievery", rogueSkillFeat:"Battle Medicine", basicTrickery:"Nimble Dodge"},
+  feats:["Sample Feat","Rogue Dedication","Battle Medicine","Quick Jump","Fleet","Basic Trickery","Nimble Dodge"],
+  featSlots:[slot("ancestry",1),slot("class",2),null,slot("skill",2),slot("general",3),slot("class",4),null],
+  equipment:[
+    {name:"Leather Armor", quantity:1, equipped:true, invested:true, armorRunes:{potency:2,resilient:1,property:["Shadow (Greater)","Slick"]}},
+    {name:"Leather Armor", quantity:1}
+  ], spells:[], copper:0, skills:{Thievery:1, Medicine:2}, languages:[]
+};
+
+function fullPacks() {
+  const grant = name => ({uuid:"Compendium." + name, level:1});
+  return new Map([
+    ["pf2e.ancestries", pack(["ancestry","Awakened Animal",
+      {rules:[choice("choice",[{value:{size:"tiny",hitPoints:6}}])]}])],
+    ["pf2e.ancestryfeatures", pack(["feat","Animal Attack",{
+      rules:[{...choice(undefined,[{value:"claw"}]),rollOption:"animal-attack"}]}])],
+    ["pf2e.heritages", pack(["heritage","Climbing Animal",
+      {rules:[{key:"GrantItem",uuid:"Compendium.Animal Attack"}]}])],
+    ["pf2e.classes", pack(["class","Psychic",{items:{
+      a:grant("Subconscious Mind"), b:grant("Conscious Mind"), c:grant("Other Feature")}}])],
+    ["pf2e.classfeatures", pack(
+      ["feat","Subconscious Mind",{rules:[choice("subconsciousMind")]}],
+      ["feat","Conscious Mind",{rules:[choice("consciousMind")]}],
+      ["feat","Precise Discipline",{traits:{otherTags:["psychic-subconscious-mind"]}}],
+      ["feat","The Distant Grasp",{traits:{otherTags:["psychic-conscious-mind"]}}])],
+    ["pf2e.feats-srd", pack(
+      ["feat","Sample Feat"], ["feat","Rogue Dedication",{rules:[
+        choice("rogueDedication",[{value:"system.skills.thievery.rank"}]),choice("skillFeat")]}],
+      ["feat","Battle Medicine",{traits:{value:["skill"]}}],
+      ["feat","Quick Jump",{category:"skill",level:{value:1}}],
+      ["feat","Fleet",{category:"general",level:{value:1}}],
+      ["feat","Basic Trickery",{rules:[choice("basicTrickery")]}],
+      ["feat","Nimble Dodge",{traits:{value:["rogue"]}}],
+      ["feat","Scurry!",{traits:{value:["awakened-animal"]}}],
+      ["feat","Scurry! (Gremlin)",{traits:{value:["gremlin"]}}])],
+    ["pf2e.equipment-srd", pack(["armor","Leather Armor",
+      {size:"med",bulk:{value:1},runes:{potency:0,resilient:0,property:[]}}])]
+  ]);
+}
+
+test("preselect the seven system choices, keep progression, slot feats and fit each armor independently", async t => {
+  let seq = 0;
+  globalThis.foundry = {utils:{randomID:()=>String(++seq)}};
+  t.after(() => { delete globalThis.foundry; });
+  const plan = await resolve(parse(awakened), fullPacks());
+  const actor = {
+    items:[], size:"tiny", system:{},
+    async createEmbeddedDocuments(kind, sources, opts) {
+      const items = sources.map(s => ({...s,id:s._id ?? String(++seq)}));
+      if (items[0].type === "class") {
+        this.keptIds = opts.keepId;
+        this.classGrants = Object.keys(items[0].system.items);
+      }
+      for (const rule of items[0].system.rules ?? []) {
+        if (["skillFeat","basicTrickery"].includes(rule.flag) && rule.selection) {
+          items.push({name:"Localized",sourceId:rule.selection,type:"feat"});
+        }
+      }
+      this.items.push(...items);
+      return items;
+    },
+    async updateEmbeddedDocuments(kind,[patch]) {
+      this.items.find(i => i.id === patch._id).system.items = patch["system.items"];
+    }
+  };
+  const {review} = await create(plan,{create:async()=>actor});
+  assert.deepEqual(review,["Предыстория · нет выбора"]);
+  const item = name => actor.items.find(i=>i.name === name);
+  const rules = name => item(name).system.rules;
+  assert.deepEqual(rules("Awakened Animal")[0].selection,{size:"tiny",hitPoints:6});
+  assert.equal(rules("Climbing Animal")[0].preselectChoices.animalAttack,"claw");
+  assert.ok(actor.keptIds);
+  assert.deepEqual(actor.classGrants,["c"]);
+  assert.deepEqual(Object.keys(item("Psychic").system.items),["a","b","c"]);
+  for (const [feature, selected] of [["Subconscious Mind","Precise Discipline"],["Conscious Mind","The Distant Grasp"]]) {
+    assert.equal(item(feature).system.location,item("Psychic").id);
+    assert.equal(rules(feature)[0].selection,"Compendium."+selected);
+  }
+  assert.equal(rules("Rogue Dedication")[0].selection,"system.skills.thievery.rank");
+  assert.equal(rules("Rogue Dedication")[1].selection,"Compendium.Battle Medicine");
+  assert.equal(rules("Basic Trickery")[0].selection,"Compendium.Nimble Dodge");
+  assert.equal(actor.items.filter(i=>i.name==="Localized").length,2);
+  assert.equal(item("Battle Medicine"),undefined);
+  assert.equal(item("Nimble Dodge"),undefined);
+  for (const [i,s] of awakened.featSlots.entries()) {
+    if (!s) continue;
+    const {system} = item(awakened.feats[i]);
+    assert.equal(system.location,s.group+"-"+s.level);
+    assert.equal(system.level.taken,s.level);
+  }
+  const [a,b] = actor.items.filter(i=>i.type==="armor").map(i=>i.system);
+  assert.equal(a.size,"tiny");
+  assert.equal(a.bulk.value,1);
+  assert.equal(a.equipped.invested,true);
+  assert.deepEqual(a.runes,{potency:2,resilient:1,property:["greaterShadow","slick"]});
+  assert.deepEqual(b.runes,{potency:0,resilient:0,property:[]});
+});
+
+test("do not import rules, UUIDs, arbitrary locations or unknown rune keys from a file", async () => {
+  for (const fields of [
+    {featSlots:[]}, {featSlots:[slot("bonus",1),null,null]}, {featSlots:[slot("class",5),null,null]},
+    {equipment:[{name:"Armor",quantity:1,armorRunes:{potency:17,property:[]}}]},
+    {choices:{animalSize:{size:"tiny",hitPoints:99}}}
+  ]) assert.throws(()=>parse({...raw,...fields}));
+  const forged = structuredClone(awakened);
+  forged.choices.consciousMind = "Compendium.fake.Item.untrusted";
+  forged.choices.rogueSkill = "actor.flags";
+  forged.choices.rogueSkillFeat = "Nimble Dodge";
+  forged.choices.animalAttack = "extra";
+  forged.equipment[0].armorRunes = {potency:1,property:["not a rune"],rules:[{key:"Injected"}]};
+  const plan = await resolve(parse(forged),fullPacks());
+  const get = name => plan.matched.find(e=>e.name===name);
+  assert.equal(get("Psychic").features.length,1);
+  assert.equal(get("Climbing Animal").source.system.rules[0].preselectChoices,undefined);
+  assert.ok(get("Rogue Dedication").source.system.rules.every(r=>!r.selection));
+  assert.deepEqual(get("Leather Armor").source.system.runes,{potency:1,resilient:0,property:[]});
+  assert.ok(plan.review.some(s=>s.includes("not a rune")));
+});
+
+test("old files use the first available compatible slot and keep the system's prompts",async()=>{
+  const plan = await resolve(parse({...raw,identity:{ancestry:"Awakened Animal"},
+    feats:["Quick Jump","Scurry! (Awakened Animal)"],spells:[],skills:{},equipment:[],copper:0}),fullPacks());
+  const actor = {
+    items:[],system:{},feats:new Map([["skill",{slots:{
+      "skill-2":{id:"skill-2",level:2,feat:{}}, "skill-4":{id:"skill-4",level:4}
+    }}]]),
+    async createEmbeddedDocuments(kind,items) {this.items.push(...items);return items;}
+  };
+  await create(plan,{create:async()=>actor});
+  assert.equal(actor.items[0].system.rules[0].selection,undefined);
+  assert.equal(actor.items[1].system.location,"skill-4");
+  assert.equal(actor.items[2].name,"Scurry!");
+});
