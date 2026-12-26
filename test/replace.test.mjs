@@ -1,0 +1,159 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {ID, canReplace, checkTarget, parse, replace, replacementBlocker} from "../import.mjs";
+
+const raw = {
+  format:"foxlab-pf2e/1", id:"01234567-89ab-cdef-0123-456789abcdef", name:"Aster", revision:5,
+  level:3, identity:{class:"Fighter"}, skills:{Athletics:2}, feats:[], spells:[],
+  equipment:[{name:"Shield",quantity:1}], review:[]
+};
+
+function plan() {
+  const data = parse(raw);
+  data.matched = data.entries.map(e => ({...e,source:{type:e.kind, name:e.name, system:{}}}));
+  return data;
+}
+
+class Character {
+  constructor(data) {
+    this.source = structuredClone(data);
+    this.id = data._id;
+    this.type = data.type;
+    this.calls = [];
+    this.editable = true;
+  }
+  static create() { throw Error("Must not create a world actor"); }
+  get system() { return this.source.system; }
+  get items() { return {size:this.source.items.length, some:f=>this.source.items.some(f)}; }
+  get effects() { return new Map(this.source.effects.map(i=>[i._id,i])); }
+  toObject() { return structuredClone(this.source); }
+  canUserModify(user, action) { return this.editable && action==="update" && !!user.owner; }
+  async update(fields,opts) {
+    assert.equal(opts.diff,false);
+    assert.equal(opts.recursive,false);
+    this.calls.push("update");
+    if (this.cancel || (this.failRestore && this.calls.length>1)) return;
+    Object.assign(this.source,structuredClone(fields));
+    return this;
+  }
+  async createEmbeddedDocuments(kind, [data]) {
+    this.calls.push(data.name);
+    if (data.name===this.fail) throw Error("write failed");
+    if (data.name===this.skip) return [];
+    const item = {...data,_id:"generated-"+this.source.items.length};
+    this.source.items.push(item);
+    return [item];
+  }
+}
+
+function setup() {
+  const source = {
+    _id:"worldActor", type:"character", name:"Before", folder:"party", sort:740,
+    ownership:{default:0,owner:3}, flags:{pf2e:{old:true}, module:{setting:true}, [ID]:{revision:2}},
+    system:{skills:{arcana:{rank:3}}, _migration:{version:15}, details:{biography:"private"}},
+    img:"before.jpg", prototypeToken:{name:"Before",actorLink:true, sight:{enabled:true},
+      texture:{src:"before.png",scaleX:0.9},ring:{enabled:true}},
+    items:[{_id:"blade",name:"Sword"}], effects:[{_id:"buff"}]
+  };
+  const actor = new Character(source);
+  const target = {actor,snapshot:JSON.stringify(actor.toObject())};
+  const other = new Character({...source,_id:"other",name:raw.name,flags:{[ID]:{character:raw.id}}});
+  const world = {system:{id:"pf2e"},actors:new Map([[actor.id,actor],[other.id,other]]),user:{owner:true}};
+  return {actor,other,target,world,source};
+}
+
+test("replace the exact directory actor, preserving world links, ownership, unrelated flags and token settings", async()=>{
+  const {actor,other,target,world,source} = setup();
+  const result = await replace(plan(),target,world,{portrait:"new.jpg",token:"new.png"});
+  assert.equal(result.actor,actor);
+  const updated = actor.toObject();
+  assert.equal(world.actors.size,2);
+  assert.deepEqual(other.calls,[]);
+  for (const key of ["_id","type","folder","sort","ownership"]) assert.deepEqual(updated[key],source[key]);
+  assert.equal(updated.name,raw.name);
+  assert.deepEqual(updated.system.skills,{athletics:{rank:2}});
+  assert.equal(updated.system.details.biography,undefined);
+  assert.deepEqual(updated.system._migration,source.system._migration);
+  assert.deepEqual(updated.items.map(i=>i.name),["Fighter","Shield"]);
+  assert.deepEqual(updated.effects,[]);
+  assert.deepEqual(updated.flags[ID],{character:raw.id,revision:raw.revision});
+  assert.deepEqual(updated.flags.module,source.flags.module);
+  assert.equal(updated.flags.pf2e.old,undefined);
+  assert.equal(updated.img,"new.jpg");
+  assert.deepEqual(updated.prototypeToken,{...source.prototypeToken,name:raw.name,
+    texture:{src:"new.png",scaleX:0.9},ring:{enabled:false}});
+  await replace(plan(),{actor,snapshot:JSON.stringify(updated)},world);
+  assert.deepEqual(actor.toObject(),updated);
+});
+
+test("cancelled initial write and unavailable core compendia leave old contents intact", async()=>{
+  const {actor,target,world,source} = setup();
+  const partial = plan();
+  partial.matched.shift();
+  assert.ok(replacementBlocker(partial));
+  await assert.rejects(replace(partial,target,world));
+  assert.deepEqual(actor.calls,[]);
+  actor.cancel = true;
+  await assert.rejects(replace(plan(),target,world),/отменил/);
+  assert.deepEqual(actor.calls,["update"]);
+  assert.deepEqual(actor.toObject(),source);
+});
+
+test("reject non-world targets, changed documents and revoked permissions without falling back to create", async()=>{
+  for (const invalidate of [
+    ({world})=>{world.user.owner=false;}, ({world})=>{world.system.id="dnd5e";},
+    ({actor})=>{actor.type="npc";}, ({actor})=>{actor.isToken=true;}, ({actor})=>{actor.pack="pack";},
+    ({world,actor})=>world.actors.delete(actor.id),
+    ({world,actor})=>world.actors.set(actor.id,new Character(actor.toObject()))
+  ]) {
+    const state=setup();
+    invalidate(state);
+    assert.equal(canReplace(state.actor,state.world),false);
+    await assert.rejects(replace(plan(),state.target,state.world));
+    assert.deepEqual(state.actor.calls,[]);
+  }
+  const {actor,target,world} = setup();
+  actor.source.items[0].name="Edited while choosing";
+  assert.throws(()=>checkTarget(target,world),/изменился/);
+  await assert.rejects(replace(plan(),target,world),/изменился/);
+  assert.deepEqual(actor.calls,[]);
+});
+
+test("restore the full original snapshot on both thrown and cancelled item writes", async()=>{
+  for (const cause of ["fail","skip"]) {
+    const {actor,target,world,source} = setup();
+    actor[cause]="Shield";
+    await assert.rejects(replace(plan(),target,world,{token:"after.png"}),/восстановлен/);
+    assert.deepEqual(actor.calls,["update","Fighter","Shield","update"]);
+    assert.deepEqual(actor.toObject(),source);
+  }
+});
+
+test("keep a downloadable backup when recovery cannot be written",async()=>{
+  const {actor,target,world} = setup();
+  actor.fail="Shield";
+  actor.failRestore=true;
+  await assert.rejects(replace(plan(),target,world),error=>error.backup===target.snapshot);
+});
+
+test("use the directory context hook even for an owner without permission to create an actor",async t=>{
+  const {actor,world} = setup();
+  const hooks = new Map();
+  globalThis.Hooks = {once:()=>{},on:(key,handler)=>hooks.set(key,handler)};
+  globalThis.game = world;
+  t.after(()=>{delete globalThis.Hooks;delete globalThis.game;});
+  await import("../module.mjs");
+  const handler=hooks.get("getActorContextOptions");
+  const entries = [];
+  handler({collection:new Map()},entries);
+  assert.equal(entries.length,0);
+  handler({collection:world.actors},entries);
+  handler({collection:world.actors},entries);
+  assert.equal(entries.length,1);
+  assert.equal(entries[0].name,"Import from foxLab");
+  const row = {dataset:{entryId:actor.id}};
+  assert.ok(entries[0].condition(row));
+  assert.equal(entries[0].condition({dataset:{entryId:"missing"}}),false);
+  actor.editable=false;
+  assert.equal(entries[0].condition(row),false);
+});
