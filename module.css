@@ -1,0 +1,20 @@
+.foxlab-actions { display:flex; gap:5px; margin:4px 0 }
+.foxlab-actions button { flex:1; white-space:nowrap; padding:0 6px }
+dialog.foxlab-dialog { box-sizing:border-box; width:min(94vw,510px); max-height:86dvh; padding:22px; background:#202430;
+  color:#e7ebf3; font:15px/1.45 system-ui,sans-serif; border:1px solid #525b6a; border-radius:14px;
+  overflow:auto; overflow-wrap:anywhere; box-shadow:0 14px 54px #0007 }
+.foxlab-dialog::backdrop { background:#0b0e16a8 }
+.foxlab-dialog h2 { color:#faf0df; font:600 23px/1.2 system-ui,sans-serif; margin:0 0 15px; border:none }
+.foxlab-dialog p { margin:10px 0; color:#c0c8d7 }
+.foxlab-dialog .foxlab-hero { display:flex; align-items:center; gap:12px; margin:14px 0; padding:14px; background:#141924; border-radius:10px }
+.foxlab-hero strong { font-size:19px }
+.foxlab-hero p { margin:2px 0 }
+.foxlab-hero img { max-width:22%; height:86px; object-fit:contain; border:0; border-radius:5px }
+.foxlab-dialog label,.foxlab-dialog footer { display:flex; align-items:center; gap:9px; margin:15px 0 }
+.foxlab-dialog summary { cursor:pointer; padding:8px 0; color:#a3dcf4 }
+.foxlab-dialog details { border-top:1px solid #414a59 }
+.foxlab-dialog ul { max-height:200px; overflow:auto; margin:0 0 10px; padding-left:20px }
+.foxlab-dialog footer { margin:18px 0 0; justify-content:flex-end; flex-wrap:wrap }
+.foxlab-dialog button { border:none; width:auto; background:#434c60; color:white; padding:8px 14px; border-radius:7px; height:auto }
+.foxlab-dialog button:last-child { background:#f6bc83; color:#2b1c15; font-weight:600 }
+.foxlab-dialog button:hover { filter:brightness(1.13) }

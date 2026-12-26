@@ -1,0 +1,58 @@
+name: Test and publish Foundry module
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --check module.mjs && node --test
+      - name: Assemble package
+        run: |
+          zip -X foxlab-pf2e.zip module.json module.mjs import.mjs module.css README.md
+          unzip -t foxlab-pf2e.zip
+          unzip -p foxlab-pf2e.zip module.json | cmp - module.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: |
+            module.json
+            foxlab-pf2e.zip
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+      - name: Publish new manifest and ZIP together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v$(jq -r .version module.json)"
+          if [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then exit 0; fi
+          if gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx false; then
+            echo "Version $tag already published"
+            exit 0
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "foxLab PF2e $tag" \
+              --notes "Foundry VTT · PF2e · $GITHUB_SHA"
+          fi
+          sha256sum module.json foxlab-pf2e.zip > SHA256SUMS
+          gh release upload "$tag" --clobber module.json foxlab-pf2e.zip SHA256SUMS
+          gh release edit "$tag" --draft=false --latest
