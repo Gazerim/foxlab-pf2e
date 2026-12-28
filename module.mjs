@@ -1,4 +1,5 @@
-import {ID, parse, resolve, create, canReplace, checkTarget, replacementBlocker, replace} from "./import.mjs";
+import {ID, parse, resolve, canReplace, replacementBlocker} from "./import.mjs";
+import {previewRoster, checkRoster, importActors} from "./followers.mjs";
 
 const actorClass = () => CONFIG.Actor.documentClass;
 const allowed = target => target ? canReplace(target.actor, game)
@@ -127,17 +128,17 @@ function details(box, title, rows, open = false) {
 }
 
 function backupLink(target) {
-  const link = node("a", "Скачать прежний лист (.json)");
+  const link = node("a", "Скачать прежний лист (.json)" + (target.actor.type==="npc"?" · "+target.actor.name:""));
   link.download = "actor-" + target.actor.id + "-before-foxlab.json";
   link.href = URL.createObjectURL(new Blob([target.snapshot], {type:"application/json"}));
   link.className = "foxlab-backup";
   return link;
 }
 
-function attachBackup(box, target) {
+function attachBackup(box, target, dialog = box) {
   const link = backupLink(target);
   box.append(link);
-  box.addEventListener("close", () => URL.revokeObjectURL(link.href), {once:true});
+  dialog.addEventListener("close", () => URL.revokeObjectURL(link.href), {once:true});
 }
 
 async function preview(raw, target = null) {
@@ -148,7 +149,9 @@ async function preview(raw, target = null) {
     const data = parse(raw);
     ui.notifications.info("foxLab · Проверяю компендиумы…");
     const plan = await resolve(data, game.packs, CONFIG.PF2E?.languages);
-    if (target) checkTarget(target, game);
+    const roster = previewRoster(plan,target,game);
+    checkRoster(roster,target,game,actorClass());
+    if (roster.length) plan.review = plan.review.filter(s=>!s.startsWith("Captain · Follower "));
     const blocker = target && replacementBlocker(plan);
     const box = dialog(target ? "Обновление актёра из foxLab" : "Импорт из foxLab");
     if (target) {
@@ -173,11 +176,33 @@ async function preview(raw, target = null) {
       " · Версия " + plan.revision), node("span", identity.map(e => e.name).join(" · ")));
     hero.append(name);
     box.append(hero);
-    const duplicate = !target && game.actors.find(a => a.getFlag(ID, "character") === plan.id);
+    const duplicate = !target && Array.from(game.actors.values()).find(a => a.getFlag(ID, "character") === plan.id);
     if (duplicate) box.append(node("p", "В мире уже есть «" + duplicate.name + "». Будет создана отдельная копия."));
+    if (roster.length) {
+      box.append(node("strong","Последователи · "+roster.length));
+      for (const row of roster) {
+        const {f,actor} = row;
+        const card = node("div");
+        card.className = "foxlab-hero";
+        for (const src of [f.portrait,f.token]) {
+          if (!src) continue;
+          const img = node("img");
+          img.src = src;
+          card.append(img);
+        }
+        const info = node("div");
+        info.append(node("strong",f.slot+" · "+f.name),node("p",f.type+" · "+f.tier+(f.active?" · Активный":"")),
+          node("span",actor?"Заменить NPC «"+actor.name+"»":"Создать NPC"));
+        if (actor) attachBackup(info,row,box);
+        card.append(info);
+        box.append(card);
+      }
+      box.append(node("p","Атаки и навыки попадут на лист NPC. Способности будут в описании. При замене прежние предметы, эффекты и заметки NPC будут перезаписаны."));
+    }
+    const portraits = [plan,...plan.followers].filter(f=>f.portrait || f.token);
     const include = node("input");
     include.type = "checkbox";
-    if (plan.portrait || plan.token) {
+    if (portraits.length) {
       include.checked = game.user.can("FILES_UPLOAD");
       include.disabled = !include.checked;
       const label = node("label");
@@ -208,18 +233,24 @@ async function preview(raw, target = null) {
       box.showModal();
     });
     if (!submit) return;
-    if (target) checkTarget(target, game);
-    else if (!allowed()) return;
-    const art = {};
+    checkRoster(roster,target,game,actorClass());
+    if (!allowed(target)) return;
+    const art = {followers:{}};
     if (include.checked) {
-      for (const slot of ["portrait","token"]) {
-        if (!plan[slot]) continue;
-        try { art[slot] = await upload(plan[slot], slot); }
-        catch { plan.review.push("Не загружено · " + (slot === "token" ? "токен" : "портрет")); }
+      for (const owner of portraits) {
+        const images = owner===plan ? art : (art.followers[owner.slot]={});
+        for (const slot of ["portrait","token"]) {
+          if (!owner[slot]) continue;
+          try {
+            if (!game.user.can("FILES_UPLOAD")) throw Error();
+            images[slot] = await upload(owner[slot], slot);
+          } catch { plan.review.push(owner.name+" · не загружено · "+(slot==="token"?"токен":"портрет")); }
+        }
       }
-    } else if (plan.token || plan.portrait) plan.review.push("Изображения пропущены.");
-    const {actor, review} = target ? await replace(plan, target, game, art) : await create(plan, actorClass(), art);
-    ui.notifications.info(target ? "foxLab · Актёр обновлён." : "foxLab · Актёр создан.");
+    } else if (portraits.length) plan.review.push("Изображения пропущены.");
+    const {actor, review} = await importActors(plan,roster,target,game,actorClass(),art,CONFIG.PF2E);
+    ui.notifications.info((target ? "foxLab · Актёр обновлён." : "foxLab · Актёр создан.")+
+      (roster.length?" Последователей · "+roster.length:""));
     actor.sheet.render({force:true});
     if (review.length) {
       const report = dialog("Проверьте лист");
@@ -229,10 +260,11 @@ async function preview(raw, target = null) {
       report.showModal();
     }
   } catch (error) {
-    if (target && error.backup === target.snapshot) {
+    if ((target && error.backup === target.snapshot) || error.backups?.length) {
       const box = dialog("Восстановление актёра");
       box.append(node("p", error.message));
-      attachBackup(box, target);
+      if (target && error.backup === target.snapshot) attachBackup(box, target);
+      for (const backup of error.backups ?? []) attachBackup(box,backup);
       box.append(node("p", "После скачивания выберите «Import Data» в меню актёра и укажите сохранённый JSON."),
         button("Закрыть", () => box.close()));
       box.showModal();

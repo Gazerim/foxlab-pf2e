@@ -103,6 +103,32 @@ test("missing compendia and cancelled PF2e choices produce a report", async () =
 
 const slot = (group, level) => ({group,level});
 const choice = (flag, choices) => ({key:"ChoiceSet", flag, choices});
+test("Captain uses pack choices and permits Additional Follower up to the pack limit", async () => {
+  const packs = new Map([["pf2e.feats-srd",pack(
+    ["feat","Captain Dedication",{rules:[choice("skill",[{skill:"diplomacy"}]),choice("feat")]}],
+    ["feat","Group Impression",{traits:{value:["skill"]}}],
+    ["feat","Additional Follower",{maxTakable:3}]
+  )]]);
+  const plan = await resolve(parse({...raw,level:12,skills:{},equipment:[],spells:[],copper:0,
+    choices:{captainSkill:"Diplomacy",captainFeat:"Group Impression"},
+    feats:["Captain Dedication","Group Impression",...Array(4).fill("Additional Follower")],
+    featSlots:[slot("class",2),null,slot("class",4),null,null,null]}),packs);
+  assert.deepEqual(plan.matched[0].source.system.rules.map(r=>r.selection),
+    ["diplomacy","Compendium.Group Impression"]);
+  assert.ok(plan.matched[1].granted);
+  const actor = {
+    items:[],system:{},
+    async createEmbeddedDocuments(kind,[source]) {
+      this.items.push({...source,sourceId:source._stats.compendiumSource});
+      return [source];
+    }
+  };
+  await create(plan,{create:async()=>actor});
+  const taken = actor.items.filter(i=>i.name==="Additional Follower");
+  assert.equal(taken.length,3);
+  assert.deepEqual(taken.map(i=>i.system.location),["class-4",undefined,undefined]);
+});
+
 const awakened = {
   ...raw, level:4, identity:{ancestry:"Awakened Animal", heritage:"Climbing Animal", class:"Psychic"},
   choices:{animalSize:"Tiny", animalAttack:"Claw", subconsciousMind:"Precise Discipline",

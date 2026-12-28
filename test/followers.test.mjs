@@ -1,0 +1,162 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {ID, parse, resolve} from "../import.mjs";
+import {previewRoster, importActors} from "../followers.mjs";
+
+const base = {
+  format:"foxlab-pf2e/1", id:"01234567-89ab-cdef-0123-456789abcdef", name:"Captain", revision:3, level:8,
+  identity:{}, feats:[], spells:[], equipment:[], review:[], attributes:{str:1,dex:2,con:3,int:0,wis:1,cha:4}
+};
+const npc = {
+  name:"Ash", slot:1, type:"Adept", tier:"Veteran", size:"Small", ancestry:"Gnome", vision:"Low-light vision",
+  hp:68, ac:25, attributes:[0,3,2,4,3,0], speed:25, perception:15, saves:{Fortitude:12, Reflex:15, Will:15},
+  skills:{"Sailing Lore":16, Religion:15}, languages:["Common","Other"], traits:["Gnome","Humanoid"],
+  abilities:["Deflection"], damage:["Cold","Acid","Force"],
+  strikes:[{name:"Dagger",attack:16,damage:"2d4+3"},{name:"Energy blast",attack:17,damage:"2d6+2"}]
+};
+const second = {...npc,slot:2};
+const plan = (...followers)=>resolve(parse({...base,followers}),new Map());
+const target = actor=>({actor,snapshot:JSON.stringify(actor.toObject())});
+
+function sandbox() {
+  const world = {system:{id:"pf2e"},actors:new Map(),user:{create:true}};
+  let id = 0;
+  class Actor {
+    constructor(data) {
+      this.data = structuredClone({folder:"crew",ownership:{player:3},items:[],effects:[],...data});
+      this.writable = true;
+    }
+    get type() { return this.data.type; }
+    get name() { return this.data.name; }
+    get system() { return this.data.system; }
+    get items() { return Object.assign([...this.data.items],{size:this.data.items.length}); }
+    get effects() { return {size:this.data.effects.length}; }
+    getFlag(key,field) { return this.data.flags?.[key]?.[field]; }
+    toObject() { return structuredClone(this.data); }
+    canUserModify() { return this.writable; }
+    static canUserCreate(user) { return user.create; }
+    static async create(data) {
+      if (!world.user.create || world.fail===data.name) throw Error("cancel");
+      const actor = new Actor(data);
+      actor.id = String(++id);
+      world.actors.set(actor.id,actor);
+      return actor;
+    }
+    async delete() { return world.actors.delete(this.id); }
+    async update(changes) {
+      if (!this.writable || this.fail===changes.name) throw Error("cancel");
+      Object.assign(this.data,structuredClone(changes));
+      return this;
+    }
+    async createEmbeddedDocuments(kind, items) {
+      if (this.failItems) throw Error("items");
+      this.data.items.push(...structuredClone(items));
+      return items;
+    }
+  }
+  return {world,Actor};
+}
+
+function setup() {
+  const {world,Actor} = sandbox();
+  const run = (p,t=null,art={},rows=previewRoster(p,t,world))=>
+    importActors(p,rows,t,world,Actor,art,{languages:{common:"Common"},creatureTraits:{gnome:"Gnome"}});
+  return {world,run};
+}
+
+test("old packets, unsafe NPC input and slot collisions", async () => {
+  assert.deepEqual(parse(base).followers,[]);
+  for (const bad of [{slot:0},{slot:5},{hp:99999},{art:{token:"https://example.invalid"}},
+                     {skills:{"bad.input":23}},{damage:["arbitrary"]},{strikes:[{...npc.strikes[0],damage:"@actor"}]}]) {
+    assert.throws(()=>parse({...base,followers:[{...npc,...bad}]}));
+  }
+  assert.throws(()=>parse({...base,followers:[npc,npc]}));
+  assert.throws(()=>parse({...base,followers:[{...npc,active:true},{...second,active:true}]}));
+  const {world,run} = setup();
+  await run(await plan({...npc,flags:{bad:true},items:[{type:"script"}],abilities:["<p>@UUID[bad]</p>"]}));
+  const row = world.actors.get("2").data;
+  assert.equal(row.flags.bad,undefined);
+  assert.ok(!row.items.some(i=>i.type==="script"));
+  assert.ok(!row.system.details.publicNotes.includes("@UUID"));
+});
+
+test("copies get independent rosters even with identical names and roles", async () => {
+  const {world,run} = setup();
+  const art = {followers:{1:{portrait:"a.jpg",token:"t.png"},2:{portrait:"b.jpg"}}};
+  const {actor} = await run(await plan({...npc,active:true},second),null,art);
+  await run(await plan(npc,second));
+  assert.equal(world.actors.size,6);
+  const a = world.actors.get("2"), b = world.actors.get("3");
+  assert.equal(a.type,"npc");
+  assert.equal(a.data.img,"a.jpg");
+  assert.equal(b.data.img,"b.jpg");
+  assert.equal(a.getFlag(ID,"captain"),actor.id);
+  assert.equal(a.getFlag(ID,"active"),true);
+  assert.equal(a.system.details.languages.details,"Other");
+  assert.equal(a.system.skills.religion.base,15);
+  assert.equal(a.items[0].system.mod.value,16);
+  assert.equal(a.items[1].system.damageRolls.energy.damage,"3");
+  assert.equal(a.items[2].system.range.increment,10);
+  assert.equal(a.items[3].system.damageRolls.base.damageType,"cold");
+  assert.equal(a.system.perception.senses[0].type,"low-light-vision");
+  assert.deepEqual(a.system.traits.value,["minion","gnome"]);
+  a.data.folder = "custom";
+  a.data.ownership = {friend:2};
+  a.data.prototypeToken.texture.scaleX = 1.4;
+  a.data.items.push({name:"local"});
+  world.user.create = false;
+  await run(await plan(second,{...npc,name:"New",hp:85}),target(actor));
+  await run(await plan({...npc,name:"New",hp:85}),target(actor));
+  assert.equal(world.actors.size,6);
+  assert.equal(a.name,"New");
+  assert.equal(a.system.attributes.hp.max,85);
+  assert.equal(a.data.folder,"custom");
+  assert.deepEqual(a.data.ownership,{friend:2});
+  assert.deepEqual(a.data.prototypeToken.texture,{src:"t.png",scaleX:1.4});
+  assert.equal(a.data.img,"a.jpg");
+  assert.equal(a.items.size,4);
+  assert.equal(world.actors.get("5").name,"Ash");
+  assert.equal(world.actors.get("3"),b);
+  await run(await plan(),target(actor));
+  assert.equal(world.actors.size,6);
+});
+
+test("permissions, stale sheets and ambiguous links stop replacement", async () => {
+  const {world,run} = setup();
+  const {actor} = await run(await plan(npc));
+  const t = target(actor), a = world.actors.get("2");
+  const p = await plan(npc,second), rows = previewRoster(p,t,world);
+  world.user.create = false;
+  await assert.rejects(run(p,t),/создать/);
+  world.user.create = true;
+  a.writable = false;
+  await assert.rejects(run(p,t),/изменить/);
+  a.writable = true;
+  a.data.name = "local";
+  await assert.rejects(run(p,t,{},rows),/изменился/);
+  await a.constructor.create(a.toObject());
+  assert.throws(()=>previewRoster(p,t,world),/Несколько/);
+  assert.equal(target(actor).snapshot,t.snapshot);
+});
+
+test("rollback both new and existing NPCs after a failed write", async () => {
+  const {world,run} = setup();
+  const p = await plan({...npc,name:"New"},{...second,name:"Extra"});
+  world.fail = "Extra";
+  await assert.rejects(run(p),/cancel/);
+  assert.equal(world.actors.size,0);
+  const {actor} = await run(await plan(npc));
+  const a = [...world.actors.values()][1], before = target(a).snapshot;
+  await assert.rejects(run(p,target(actor)),/cancel/);
+  assert.equal(target(a).snapshot,before);
+  world.fail = null;
+  a.failItems = true;
+  await assert.rejects(run(p,target(actor)),/items/);
+  assert.equal(target(a).snapshot,before);
+  a.failItems = false;
+  p.name = actor.fail = "Broken";
+  await assert.rejects(run(p,target(actor)),/cancel/);
+  assert.equal(world.actors.size,2);
+  assert.equal(target(a).snapshot,before);
+  assert.equal(actor.name,base.name);
+});

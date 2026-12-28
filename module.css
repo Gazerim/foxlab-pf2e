@@ -18,7 +18,7 @@ dialog.foxlab-dialog { box-sizing:border-box; width:min(94vw,510px); max-height:
 .foxlab-dialog button { border:none; width:auto; background:#434c60; color:white; padding:8px 14px; border-radius:7px; height:auto }
 .foxlab-dialog button:last-child { background:#f6bc83; color:#2b1c15; font-weight:600 }
 .foxlab-dialog button:hover { filter:brightness(1.13) }
-.foxlab-dialog a.foxlab-backup { color:#a3dcf4; text-decoration:underline; text-underline-offset:3px }
+.foxlab-dialog a.foxlab-backup { display:block; color:#a3dcf4; text-decoration:underline; text-underline-offset:3px }
 .foxlab-replace strong + details { margin-top:10px }
 .foxlab-replace footer { position:sticky; bottom:-22px; background:#202430; padding:14px 0 18px;
   margin-bottom:-22px; border-top:1px solid #414a59 }
