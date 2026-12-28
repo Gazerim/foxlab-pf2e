@@ -45,8 +45,66 @@ function image(value, token) {
   return "data:image/" + (token ? "png" : "jpeg") + ";base64," + value;
 }
 
-// Never spread incoming data into a Foundry document. Rules and item sources come
-// exclusively from the installed PF2e packs, including when importing a local file.
+const followerTypes = ["Berserker","Medic","Scout","Sharpshooter","Shieldbearer","Adept"];
+const tiers = ["Novice","Experienced","Veteran","Exceptional"];
+const sizes = new Map([["Tiny","tiny"],["Small","sm"],["Medium","med"],["Large","lg"]]);
+const energy = ["acid","cold","electricity","fire","mental","poison","void","force","sonic","spirit","vitality"];
+function plain(value, limit = 160) {
+  const result = text(value, limit).replace(/[<>&@\[\]{}\x00-\x1f]/g,"").trim();
+  check(result);
+  return result;
+}
+
+function follower(raw, level) {
+  check(followerTypes.includes(raw?.type) && tiers.includes(raw.tier) && sizes.has(raw.size));
+  const slot = integer(raw.slot, 1, 4);
+  const name = text(raw.name,160).replace(/[<>\x00-\x1f]/g,"").trim() || raw.type+" "+slot;
+  const hp = integer(raw.hp, 1, 500);
+  const mods = list(raw.attributes, 6);
+  check(mods.length === 6);
+  const system = {
+    details:{level:{value:level}},
+    traits:{size:{value:sizes.get(raw.size)}, value:["minion"]},
+    abilities:Object.fromEntries(attributes.map((k,i)=>[k,{mod:integer(mods[i],-5,10)}])),
+    attributes:{hp:{max:hp,value:hp}, ac:{value:integer(raw.ac, 1, 60)},
+      speed:{value:integer(raw.speed, 0, 120), otherSpeeds:[]}},
+    perception:{mod:integer(raw.perception, -5, 50), senses:[]},
+    saves:{}, skills:{}
+  };
+  if (raw.swim) system.attributes.speed.otherSpeeds.push({type:"swim",value:integer(raw.swim,1,120)});
+  if (["Darkvision","Low-light vision"].includes(raw.vision)) {
+    system.perception.senses.push({type:raw.vision==="Darkvision"?"darkvision":"low-light-vision"});
+  }
+  for (const key of ["Fortitude","Reflex","Will"]) {
+    system.saves[key.toLowerCase()] = {value:integer(raw.saves?.[key], -5, 50)};
+  }
+  const lore = [];
+  check(raw.skills && Object.keys(raw.skills).length<=20);
+  for (const [skill, mod] of Object.entries(raw.skills)) {
+    const key = skill.toLowerCase();
+    integer(mod,-5,50);
+    if (skills.has(key)) system.skills[key] = {base:mod};
+    else {
+      check(/^[\p{L} '’–-]{1,120} Lore$/u.test(skill));
+      lore.push({name:skill, type:"lore", system:{mod:{value:mod}}});
+    }
+  }
+  const strikes = list(raw.strikes,2).map(s=>{
+    check(typeof s?.damage==="string" && /^[1-3]d(?:4|6|8|10)(?:\+\d{1,2})?$/.test(s.damage));
+    return {name:plain(s.name), attack:integer(s.attack,-5,50), damage:s.damage};
+  });
+  const damage = list(raw.damage ?? [],3).map(v=>text(v).toLowerCase());
+  check(damage.every(v=>energy.includes(v)));
+  const abilities = list(raw.abilities,24).filter(Boolean).map(v=>plain(v,320));
+  const ancestry = plain(raw.ancestry);
+  const languages = list(raw.languages,20).map(v=>plain(v));
+  const traits = list(raw.traits,16).map(v=>plain(v));
+  return {slot,name,type:raw.type,tier:raw.tier,ancestry,active:raw.active===true,system,lore,strikes,
+    abilities,damage,languages,traits,portrait:image(raw.art?.portrait,false),token:image(raw.art?.token,true)};
+}
+
+// Never spread incoming data into a Foundry document. Only installed PF2e
+// packs supply rule elements. NPC strikes and skills use local templates.
 export function parse(raw) {
   check(raw?.format === "foxlab-pf2e/1" && typeof raw.id === "string" &&
     /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(raw.id));
@@ -60,6 +118,8 @@ export function parse(raw) {
     else review.push(label + " · нет выбора");
   }
   const level = integer(raw.level, 1, 20);
+  const followers = list(raw.followers ?? [],4).map(f=>follower(f,level));
+  check(new Set(followers.map(f=>f.slot)).size === followers.length && followers.filter(f=>f.active).length<=1);
   const feats = list(raw.feats);
   if (raw.featSlots !== undefined) check(list(raw.featSlots).length === feats.length);
   for (const [i, label] of feats.entries()) {
@@ -74,7 +134,7 @@ export function parse(raw) {
   for (const label of list(raw.spells)) entries.push({kind:"spell", name:text(label)});
   const choices = {};
   for (const field of ["animalSize", "animalAttack", "aquatic", "rogueSkill", "rogueSkillFeat",
-                       "basicTrickery", ...minds.map(([key]) => key)]) {
+                       "basicTrickery", "captainSkill", "captainFeat", ...minds.map(([key]) => key)]) {
     if (raw.choices?.[field] != null) choices[field] = text(raw.choices[field]);
   }
   for (const item of list(raw.equipment, 200)) {
@@ -111,7 +171,7 @@ export function parse(raw) {
   const languages = list(raw.languages ?? [], 100).map(v => text(v));
   const slots = list(raw.slots ?? [], 11).map(v => integer(v, 0, 99));
   return {id:raw.id, name, revision:integer(raw.revision, 1, 2**31), system, entries, review, languages, slots, choices,
-    legacySlots:raw.featSlots === undefined,
+    legacySlots:raw.featSlots === undefined, followers,
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
 
@@ -214,6 +274,16 @@ function prepareSelections(data, matched, sources, review) {
     } else review.push(parent.name + " · " + name);
   }
   for (const feat of feats) {
+    if (normalize(feat.name) === "captain dedication") {
+      const rule = feat.source.system.rules?.find(r=>r.key==="ChoiceSet" && r.flag==="skill");
+      const skill = normalize(choices.captainSkill);
+      if (skill && Array.isArray(rule?.choices) && rule.choices.some(c=>(c.value || c.skill)===skill)) {
+        rule.selection = skill;
+      }
+      if (["Group Impression","Group Coercion"].includes(choices.captainFeat)) {
+        grantedFeat(feat, "feat", choices.captainFeat, "skill");
+      }
+    }
     if (normalize(feat.name) === "rogue dedication") {
       const rule = feat.source.system.rules?.find(r => r.key === "ChoiceSet" && r.flag === "rogueDedication");
       const path = "system.skills." + normalize(choices.rogueSkill) + ".rank";
@@ -461,7 +531,9 @@ async function populate(actor, plan, strict) {
   // Let the system grant its own features before adding the next selection.
   for (const entry of plan.matched) {
     try {
-      if (entry.kind !== "equipment" && actor.items.some(i => i.type === entry.source.type &&
+      const repeat = entry.kind==="feat" && normalize(entry.name)==="additional follower" &&
+        entry.source.system.maxTakable > actor.items.filter(i=>i.sourceId===entry.uuid).length;
+      if (!repeat && entry.kind !== "equipment" && actor.items.some(i => i.type === entry.source.type &&
         ((entry.uuid && i.sourceId === entry.uuid) || normalize(i.name) === normalize(entry.source.name)))) {
         if (!entry.granted && (entry.kind === "feat" || entry.kind === "spell")) review.push("Уже есть на листе · " + entry.name);
         continue;
