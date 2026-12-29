@@ -244,6 +244,7 @@ export function parse(raw) {
     const entry = {kind:"equipment", name:text(item?.name), quantity:integer(item.quantity, 1, 9999),
       equipped:item.equipped === true, invested:item.invested === true};
     entry.slotNumber=i+1;
+    if (item.stowedIn!==undefined) entry.stowedIn=integer(item.stowedIn,1,raw.equipment.length);
     if (item.gear!==undefined) entry.gear=item.gear;
     const runes = item.armorRunes;
     if (runes != null) {
@@ -255,7 +256,18 @@ export function parse(raw) {
     }
     entries.push(entry);
   }
-  parseGear(entries.filter(e=>e.slotNumber),raw.review);
+  const purchases=entries.filter(e=>e.slotNumber);
+  parseGear(purchases,raw.review);
+  for (const item of purchases) {
+    if (!item.stowedIn) continue;
+    check(!item.equipped&&!item.invested&&!item.gear?.attachedTo);
+    const seen=new Set([item]);
+    for (let parent=item;parent.stowedIn;) {
+      parent=purchases[parent.stowedIn-1];
+      check(!seen.has(parent)&&parent.quantity===1&&!parent.gear?.attachedTo);
+      seen.add(parent);
+    }
+  }
   let balance = integer(raw.copper ?? 0, 0, Number.MAX_SAFE_INTEGER);
   for (const [coin, value] of [["Platinum",1000], ["Gold",100], ["Silver",10], ["Copper",1]]) {
     if (balance >= value) entries.push({kind:"equipment", name:coin + " Pieces", quantity:Math.floor(balance / value)});
@@ -682,10 +694,26 @@ export async function replace(plan, target, world, art = {}) {
   }
 }
 
+// Preserve packet positions even when a compendium entry is missing. Create each
+// bag before its contents so PF2e can resolve the actual embedded document ID.
+function inventoryOrder(matched) {
+  const slots=new Map(matched.filter(e=>e.slotNumber).map(e=>[e.slotNumber,e]));
+  const ordered=new Set();
+  function visit(entry) {
+    if (ordered.has(entry)) return;
+    const parent=slots.get(entry.stowedIn);
+    if (parent) visit(parent);
+    ordered.add(entry);
+  }
+  matched.forEach(visit);
+  return ordered;
+}
+
 async function populate(actor, plan, strict) {
   const review = [...plan.review], castingIds = new Map();
+  const containers=new Map();
   // Let the system grant its own features before adding the next selection.
-  for (const entry of plan.matched) {
+  for (const entry of inventoryOrder(plan.matched)) {
     if (entry.nested) continue;
     try {
       const repeat = entry.kind==="feat" && ["additional follower","additional companion","specialized companion","specialized beastmaster companion",
@@ -712,8 +740,21 @@ async function populate(actor, plan, strict) {
         }
         entry.source.system.location = {value:castingIds.get(focus)};
       }
+      if (entry.stowedIn) {
+        const bag=containers.get(entry.stowedIn);
+        const system=entry.source.system;
+        system.containerId=entry.source.type==="kit"?null:bag?.id??null;
+        if (!system.containerId) {
+          review.push(entry.name+" · не удалось положить в сумку #"+entry.stowedIn);
+        } else {
+          system.equipped.carryType=bag.system.stowing===false?"worn":"stowed";
+        }
+      }
       const added = entry.features?.length ? await createClass(actor, entry, review, strict)
         : await actor.createEmbeddedDocuments("Item", [entry.source], entry.source._id?{keepId:true}:{});
+      if (entry.slotNumber&&added[0]?.type==="backpack"&&entry.source.type==="backpack") {
+        containers.set(entry.slotNumber,added[0]);
+      }
       if (entry.slotNumber&&entry.source._id&&added.length) {
         const created=added.find(d=>d.id===entry.source._id);
         if (!created) throw Error();

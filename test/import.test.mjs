@@ -492,3 +492,33 @@ test("a single drawn recipient and registration with PF2e",async t=>{
   actor.canUserModify=()=>false;
   await assert.rejects(draw(actor,rack,knife.id));
 });
+
+test("stowed stacks follow the correct bag even across missing purchases and forward references",async()=>{
+  const packs=new Map([["pf2e.equipment-srd",pack(["backpack","Bag",{stowing:true}],["consumable","Tonic"])]]);
+  const bag={name:"Bag",quantity:1};
+  const stack={name:"Tonic",quantity:5,stowedIn:4};
+  const data=gearPacket([stack,bag,{name:"Missing",quantity:1},{...bag,stowedIn:2}]);
+  const plan=await resolve(parse(data),packs);
+  const actor={items:[],system:{},async createEmbeddedDocuments(_,[source]){
+    const item={...source,id:"item"+this.items.length};
+    this.items.push(item);
+    return [item];
+  }};
+  await create(plan,{create:async()=>actor});
+  const [outer,inner,tonic]=actor.items;
+  assert.equal(outer.system.containerId,undefined);
+  assert.equal(inner.system.containerId,outer.id);
+  assert.equal(tonic.system.containerId,inner.id);
+  assert.equal(tonic.system.quantity,5);
+  assert.equal(tonic.system.equipped.carryType,"stowed");
+  for (const bad of [0,1,5,"2"]) assert.throws(()=>parse({...data,equipment:[{...stack,stowedIn:bad},bag]}));
+  for (const target of [{...bag,quantity:2},{...bag,stowedIn:1}]) {
+    assert.throws(()=>parse(gearPacket([{...bag,stowedIn:2},target])));
+  }
+  for (const target of ["Missing","Tonic"]) {
+    const invalid=await resolve(parse(gearPacket([{...stack,stowedIn:2},{name:target,quantity:1}])),packs);
+    const result=await create(invalid,{create:async()=>actor});
+    assert.ok(result.review.some(s=>s.includes("сумку #2")));
+    assert.equal(actor.items.at(-1).system.containerId,null);
+  }
+});
