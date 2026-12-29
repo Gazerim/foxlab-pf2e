@@ -424,6 +424,42 @@ test("old files use the first available compatible slot and keep the system's pr
 });
 
 import {prepareActorGear,registerGear,draw} from "../gear.mjs";
+
+test("gear control uses the sheet header style and appears once before Close",t=>{
+  const {game,document}=globalThis;
+  t.after(()=>Object.assign(globalThis,{game,document}));
+  globalThis.game={user:{}};
+  globalThis.document={createElement:tag=>({
+    tagName:tag.toUpperCase(),children:[],append(...args){this.children.push(...args);},
+    setAttribute(k,v){this[k]=v;},addEventListener(k,fn){this[k]=fn;}
+  })};
+  const hooks={};
+  registerGear({once(){},on:(name,fn)=>{hooks[name]=fn;}});
+  const actor={type:"character",items:[{flags:{[ID]:{gear:{kind:"shield"}}}}],canUserModify:()=>true};
+  for (const tagName of ["A","BUTTON"]) {
+    const controls=[];
+    const close={tagName,before:button=>controls.splice(controls.indexOf(close),0,button)};
+    controls.push(close);
+    const header={querySelector:s=>s===".foxlab-gear-open"?controls.find(c=>c.className?.includes("foxlab-gear-open")):close};
+    const app={actor,element:{querySelector:()=>header}};
+    hooks.renderActorSheet(app);
+    hooks.renderCharacterSheetPF2e(app);
+    const [button]=controls;
+    assert.deepEqual(controls,[button,close]);
+    assert.equal(button.tagName,tagName);
+    assert.equal(typeof button.click,"function");
+    if (tagName==="A") {
+      assert.equal(button.className,"header-button control foxlab-gear-open");
+      assert.equal(button.children[0].className,"fa-solid fa-backpack");
+      assert.equal(button.children[1],"Снаряжение foxLab");
+      assert.equal(button.tabIndex,0);
+    } else {
+      assert.match(button.className,/header-control icon/);
+      assert.equal(button["aria-label"],"Снаряжение foxLab");
+    }
+  }
+});
+
 const gearItem=(name,gear={})=>({name,quantity:1,equipped:true,gear});
 const runeSet=(potency,striking,...property)=>({potency,striking,property});
 const gearPacket=equipment=>({...raw,identity:{},feats:[],spells:[],skills:{},languages:[],copper:0,equipment});
