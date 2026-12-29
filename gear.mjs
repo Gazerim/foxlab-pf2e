@@ -777,15 +777,38 @@ export function registerGear(hooks) {
     const root=app.element?.querySelector?app.element:html.querySelector?html:html[0];
     const header=root.querySelector(".window-header")??root.querySelector("header")??root;
     if (header.querySelector(".foxlab-gear-open")) return;
-    const button=node("button","Снаряжение foxLab");
-    button.type="button";
-    button.className="foxlab-gear-open";
+    const close=header.querySelector('.header-button.close, [data-action="close"]');
+    const label="Снаряжение foxLab";
+    const icon="fa-solid fa-backpack";
+    // Match the sheet's own controls without copying Close's action or listeners.
+    const compact=close?.tagName==="BUTTON";
+    const button=node(compact?"button":"a");
+    if (compact) {
+      button.type="button";
+      button.className="header-control icon "+icon+" foxlab-gear-open";
+      button.setAttribute("aria-label",label);
+      button.title=label;
+    } else {
+      button.className="header-button control foxlab-gear-open";
+      button.setAttribute("role","button");
+      button.tabIndex=0;
+      const glyph=node("i");
+      glyph.className=icon;
+      glyph.setAttribute("aria-hidden","true");
+      button.append(glyph,label);
+      button.addEventListener("keydown",event=>{
+        if (event.key!=="Enter"&&event.key!==" ") return;
+        event.preventDefault();
+        if (!event.repeat) button.click();
+      });
+    }
     button.addEventListener("click",event=>{
       event.preventDefault();
       event.stopPropagation();
       gearDialog(actor,root).catch(e=>ui.notifications.warn(e.message));
     });
-    header.append(button);
+    if (close) close.before(button);
+    else header.append(button);
   };
   hooks.on("renderActorSheet",render);
   hooks.on("renderCharacterSheetPF2e",render);
