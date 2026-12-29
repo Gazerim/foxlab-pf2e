@@ -13,8 +13,15 @@ const raw = {
 
 test("old packets omit animals and invalid NPC data is rejected",()=>{
   assert.deepEqual(parse(raw).animals,[]);
+  assert.equal(parse(raw).construct,null);
   const a={slot:1,type:"Test",tier:"Young",size:"Small",hp:10,ac:14,attributes:[2,2,1,-4,1,1],
     saves:{Fortitude:4,Reflex:5,Will:4},perception:4,speed:30,skills:{},traits:[],strikes:[],actions:[]};
+  const construct = {...a,type:"Construct Companion",tier:"Prototype"};
+  for (const patch of [{size:"Huge"},{tier:"Unknown"},{art:{token:"external"}},
+    ...[{range:80},{boost:"@bad"},{traits:["unknown"]}].map(s=>({strikes:[{
+      name:"Test",attack:3,traits:[],damage:"1d4",damageType:"piercing",...s}]}))]) {
+    assert.throws(()=>parse({...raw,construct:{...construct,...patch}}));
+  }
   const parseAnimal = data=>parse({...raw,animals:[{...a,...data}]});
   assert.equal(parseAnimal({flags:{},uuid:"invalid"}).animals[0].flags,undefined);
   assert.throws(()=>parse({...raw,animals:[a,a]}));
