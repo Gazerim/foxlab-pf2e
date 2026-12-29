@@ -3,22 +3,23 @@ import {abilities, equipShield, getShield} from "./abilities.mjs";
 
 // A file can describe numbered slots. Only the chosen world actor determines
 // which NPCs those slots refer to. Copies of a captain start with a new roster.
-function linked(world, captain, slot) {
+function linked(world, captain, {slot,animal}) {
   if (!captain) return [];
   if (slot === undefined) {
     return Array.from(world.actors.values()).filter(a=>a.type==="familiar" && !a.pack && !a.isToken &&
       a.system.master?.id===captain.id);
   }
   return Array.from(world.actors.values()).filter(a=>a.type==="npc" && !a.pack && !a.isToken &&
-    a.getFlag(ID,"captain")===captain.id && a.getFlag(ID,"slot")===slot);
+    a.getFlag(ID,animal?"animalMaster":"captain")===captain.id && a.getFlag(ID,"slot")===slot);
 }
 
 export function previewRoster(plan, target, world) {
-  const rows = [...plan.followers];
+  const rows = [...plan.followers,...(plan.animals ?? [])];
   if (plan.familiar) rows.push(plan.familiar);
   return rows.map(f=>{
-    const matches = linked(world,target?.actor,f.slot);
+    const matches = linked(world,target?.actor,f);
     if (matches.length>1 && f===plan.familiar) throw Error("С персонажем связано несколько фамильяров. Проверьте связи с хозяином.");
+    if (matches.length>1 && f.animal) throw Error("Несколько NPC связаны со спутником №"+f.slot+". Проверьте копии.");
     if (matches.length>1) throw Error("Несколько актёров связаны с последователем №"+f.slot+". Проверьте копии.");
     const actor = matches[0];
     return {f,actor,familiar:f===plan.familiar,snapshot:actor ? JSON.stringify(actor.toObject()) : null};
@@ -26,10 +27,10 @@ export function previewRoster(plan, target, world) {
 }
 
 function checkRow(row, captain, world, ActorClass) {
-  const matches = linked(world,captain,row.f.slot);
+  const matches = linked(world,captain,row.f);
   if (matches.length !== Number(!!row.actor) || matches[0] !== row.actor ||
       (row.actor && JSON.stringify(row.actor.toObject()) !== row.snapshot)) {
-    throw Error((row.familiar?"Фамильяр или его хозяин изменился.":"Состав или лист последователя изменился.")+" Начните импорт заново.");
+    throw Error((row.familiar?"Фамильяр или его хозяин изменился.":row.f.animal?"Изменился спутник.":"Состав или лист последователя изменился.")+" Начните импорт заново.");
   }
   if (row.actor ? !row.actor.canUserModify(world.user,"update") : !ActorClass.canUserCreate(world.user)) {
     throw Error("Нет права "+(row.actor?"изменить":"создать")+" актёра для «"+row.f.name+"».");
@@ -108,6 +109,21 @@ function npcItems(f, review, shield) {
   return items.concat(abilities(f));
 }
 
+function animalItems(f) {
+  const items = [...f.lore];
+  for (const s of f.strikes) {
+    items.push({name:s.name,type:"melee",system:{bonus:{value:s.attack},range:null,description:{value:s.extra?"<p>"+s.extra+"</p>":""},
+      traits:{value:["unarmed",...s.traits]},damageRolls:{base:{damage:s.damage,damageType:s.damageType}}}});
+  }
+  for (const a of f.actions) {
+    const count = typeof a.cost==="number" && a.cost || null;
+    items.push({name:a.name,type:"action",system:{category:"offensive",
+      actionType:{value:count?"action":a.cost||"passive"},actions:{value:count},
+      description:{value:"<p>"+a.description+"</p>"},traits:{value:[]},rules:[]}});
+  }
+  return items.map(item=>({...item,flags:{[ID]:{animalItem:true}}}));
+}
+
 function npcData(f, captain, revision, art, config, review, shield) {
   const system = structuredClone(f.system);
   const slug = s=>s.toLowerCase().replaceAll(" ","-");
@@ -117,12 +133,22 @@ function npcData(f, captain, revision, art, config, review, shield) {
     }
   }
   const value = [], other = [];
-  for (const lang of f.languages) {
+  for (const lang of f.languages ?? []) {
     if (Object.hasOwn(config.languages ?? {},slug(lang))) value.push(slug(lang));
     else other.push(lang);
   }
   system.details.languages = {value,details:other.join(", ")};
-  const description = [f.ancestry,f.type,f.tier,f.active?"Активный":"Резерв"].join(" · ");
+  const description = [f.ancestry,f.type,f.tier,f.active?"Активный":"Резерв"].filter(Boolean).join(" · ");
+  if (f.animal) {
+    for (const strike of f.strikes) {
+      if (strike.extra) review.push(f.name+" · "+strike.name+" · "+strike.extra);
+    }
+    system.details.publicNotes = "<p>"+description+"</p>"+(f.senses?"<p>"+f.senses+"</p>":"");
+    return {type:"npc", name:f.name, system, items:animalItems(f),
+      flags:{[ID]:{animalMaster:captain.id,slot:f.slot,revision,active:f.active,role:f.type,tier:f.tier}},
+      ...(art.portrait ? {img:art.portrait} : {}),
+      prototypeToken:{name:f.name,actorLink:true,...(art.token ? {texture:{src:art.token},ring:{enabled:false}} : {})}};
+  }
   system.details.publicNotes = [description,...f.abilities].map(line=>"<p>"+line+"</p>").join("");
   return {type:"npc", name:f.name, system, items:npcItems(f,review,shield),
     flags:{[ID]:{captain:captain.id,slot:f.slot,revision,active:f.active,role:f.type,tier:f.tier,damage:f.damage}},
@@ -186,6 +212,19 @@ async function updateNpc(row, source, world) {
   const prior = JSON.parse(row.snapshot);
   const fresh = new row.actor.constructor({...source,items:[]}).toObject();
   if (prior.system._migration) fresh.system._migration = prior.system._migration;
+  if (row.f.animal) {
+    const keep = prior.items.filter(item=>!item.flags?.[ID]?.animalItem);
+    const name = row.f.personalName || prior.name;
+    const token = updatedToken(prior,source,row.f.personalName);
+    const system = {...prior.system,...fresh.system,details:{...prior.system.details,...source.system.details}};
+    const changes = {name,system,img:source.img ?? prior.img,items:keep,prototypeToken:token,
+      flags:{...prior.flags,[ID]:source.flags[ID]}};
+    if (!await row.actor.update(changes, full()) || row.actor.items.size!==keep.length) {
+      throw Error("Не удалось обновить спутника "+name+".");
+    }
+    await addItems(row,source,world);
+    return;
+  }
   const token = updatedToken(prior,source,source.name);
   const changes = content({name:source.name,system:fresh.system,img:source.img ?? prior.img,
     flags:{...prior.flags,pf2e:fresh.flags?.pf2e ?? {},[ID]:source.flags[ID]},
@@ -227,7 +266,7 @@ async function undo(rows, world, error) {
 }
 
 export async function importActors(plan, roster, target, world, ActorClass, art, config={}) {
-  const shield = roster.some(row=>!row.familiar && row.f.type==="Shieldbearer") ? await getShield(world) : null;
+  const shield = roster.some(row=>!row.familiar && !row.f.animal && row.f.type==="Shieldbearer") ? await getShield(world) : null;
   checkRoster(roster,target,world,ActorClass);
   if (target && replacementBlocker(plan)) throw Error(replacementBlocker(plan));
   if (!target && !ActorClass.canUserCreate(world.user)) throw Error("Нет права создавать актёров.");
@@ -243,7 +282,7 @@ export async function importActors(plan, roster, target, world, ActorClass, art,
       if (target) checkTarget(target,world);
       checkRow(row,captain,world,ActorClass);
       const source = row.familiar ? familiarData(row.f,captain,plan,art.familiar ?? {}) :
-        npcData(row.f,captain,plan.revision,art.followers?.[row.f.slot] ?? {},config,review,shield);
+        npcData(row.f,captain,plan.revision,(row.f.animal ? art.animals : art.followers)?.[row.f.slot] ?? {},config,review,shield);
       if (row.actor) {
         try {
           if (row.familiar) await updateFamiliar(row,source,world);

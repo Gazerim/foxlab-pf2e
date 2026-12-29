@@ -18,6 +18,53 @@ const second = {...npc,slot:2};
 const plan = (...followers)=>resolve(parse({...base,followers}),new Map());
 const target = actor=>({actor,snapshot:JSON.stringify(actor.toObject())});
 
+const animal = {slot:1,type:"Test Beast",tier:"Mature",size:"Huge",attributes:[3,2,2,-4,2,0],
+  hp:72,ac:22,saves:npc.saves,skills:{Athletics:15},perception:14,traits:["Animal","Minion"],
+  speed:25,speeds:{fly:40},senses:"low-light vision, scent (imprecise, 30 feet)",
+  strikes:[{name:"claw",damage:"2d6+3",damageType:"slashing",attack:13,traits:["agile"]}],
+  actions:[{name:"Support",cost:1,description:"Synthetic benefit",rules:[{}]}]};
+const animalPlan = (...animals)=>resolve(parse({...base,animals,followers:[npc]}),new Map());
+
+test("animal slots are independent from names, other actors, copies and local items", async ()=>{
+  const {world,run} = setup();
+  const data = await animalPlan({...animal,name:"Ash"},{...animal,slot:2,name:"Ash"});
+  const {actor} = await run(data,null,{animals:{1:{portrait:"a.jpg",token:"t.png"}}});
+  const first = world.actors.get("3"), second = world.actors.get("4");
+  assert.equal(first.getFlag(ID,"animalMaster"),actor.id);
+  assert.equal(first.getFlag(ID,"captain"),undefined);
+  assert.equal(first.data.img,"a.jpg");
+  assert.equal(first.data.prototypeToken.texture.src,"t.png");
+  assert.equal(first.system.traits.size.value,"huge");
+  assert.equal(first.system.attributes.speed.otherSpeeds[0].value,40);
+  assert.equal(first.system.perception.senses[1].range,30);
+  assert.equal(first.items[0].system.damageRolls.base.damage,"2d6+3");
+  assert.equal(first.items[1].system.actionType.value,"action");
+  assert.deepEqual(first.items[1].system.rules,[]);
+  first.data.items.push({name:"local"});
+  first.data.effects.push({name:"effect"});
+  await run(data);
+  world.user.create=false;
+  for(let i=0;i<2;i++) await run(await animalPlan({...animal,hp:80}),target(actor));
+  assert.equal(first.items.length,3);
+  assert.equal(first.items[0].name,"local");
+  assert.equal(first.effects.size,1);
+  assert.equal(first.name,"Ash");
+  assert.equal(first.system.attributes.hp.max,80);
+  assert.equal(first.data.prototypeToken.texture.src,"t.png");
+  assert.equal(second.system.attributes.hp.max,72);
+  assert.equal(world.actors.size,8);
+  assert.equal(world.actors.get("7").system.attributes.hp.max,72);
+  first.writable=false;
+  await assert.rejects(run(data,target(actor)),/Нет права/);
+  first.writable=true;
+  const before=first.toObject();
+  second.failItems=true;
+  await assert.rejects(run(data,target(actor)),/items/);
+  assert.deepEqual(first.toObject(),before);
+  second.data.flags[ID].slot=1;
+  assert.throws(()=>previewRoster(data,target(actor),world),/Несколько NPC/);
+});
+
 function sandbox() {
   const world = {system:{id:"pf2e"},actors:new Map(),user:{create:true}};
   let id = 0;
