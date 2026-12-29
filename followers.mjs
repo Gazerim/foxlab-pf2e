@@ -135,7 +135,7 @@ function content({name,system,img,flags,prototypeToken,items,effects}) {
 }
 const full = ()=>({recursive:false,diff:false});
 
-function familiarData(f, owner, plan) {
+function familiarData(f, owner, plan, art) {
   const level = plan.system.details.level.value;
   const hp = level * (f.abilities.some(a=>a.name==="Tough") ? 7 : 5);
   const items = structuredClone(f.items);
@@ -143,7 +143,9 @@ function familiarData(f, owner, plan) {
   return {type:"familiar", name:f.name, items,
     system:{master:{id:owner.id,ability:f.ability},details:{creature:{value:f.type}},
       attributes:{hp:{value:hp}}},
-    prototypeToken:{name:f.name,actorLink:true}, flags:{[ID]:{revision:plan.revision}}};
+    ...(art.portrait ? {img:art.portrait} : {}),
+    prototypeToken:{name:f.name,actorLink:true,...(art.token ? {texture:{src:art.token},ring:{enabled:false}} : {})},
+    flags:{[ID]:{revision:plan.revision}}};
 }
 
 function isAbility(item) {
@@ -151,11 +153,25 @@ function isAbility(item) {
     item._stats?.compendiumSource?.startsWith("Compendium.pf2e.familiar-abilities."));
 }
 
+function updatedToken(prior, source, name) {
+  const token = {...prior.prototypeToken};
+  if (name) token.name = name;
+  if (source.prototypeToken.texture) {
+    token.texture = {...token.texture, ...source.prototypeToken.texture};
+    token.ring = {...token.ring,enabled:false};
+  }
+  return token;
+}
+
 async function updateFamiliar(row, source, world) {
   const prior = JSON.parse(row.snapshot);
   const keep = prior.items.filter(item=>!isAbility(item));
-  // Keep the familiar's personal name, artwork, current HP, effects and unrelated items.
+  // Only supplied names and successfully uploaded files can replace local cosmetics.
   const changes = {
+    ...(row.f.personalName ? {name:source.name} : {}),
+    ...(source.img ? {img:source.img} : {}),
+    ...(row.f.personalName || source.prototypeToken.texture ?
+      {prototypeToken:updatedToken(prior,source,row.f.personalName)} : {}),
     system:{...prior.system, master:source.system.master, details:{...prior.system.details,...source.system.details}},
     flags:{...prior.flags,[ID]:source.flags[ID]}, items:keep
   };
@@ -170,11 +186,7 @@ async function updateNpc(row, source, world) {
   const prior = JSON.parse(row.snapshot);
   const fresh = new row.actor.constructor({...source,items:[]}).toObject();
   if (prior.system._migration) fresh.system._migration = prior.system._migration;
-  const token = {...prior.prototypeToken,name:source.name};
-  if (source.prototypeToken.texture) {
-    token.texture = {...token.texture, ...source.prototypeToken.texture};
-    token.ring = {...token.ring,enabled:false};
-  }
+  const token = updatedToken(prior,source,source.name);
   const changes = content({name:source.name,system:fresh.system,img:source.img ?? prior.img,
     flags:{...prior.flags,pf2e:fresh.flags?.pf2e ?? {},[ID]:source.flags[ID]},
     items:[],effects:[],prototypeToken:token});
@@ -230,7 +242,7 @@ export async function importActors(plan, roster, target, world, ActorClass, art,
     for (const row of roster) {
       if (target) checkTarget(target,world);
       checkRow(row,captain,world,ActorClass);
-      const source = row.familiar ? familiarData(row.f,captain,plan) :
+      const source = row.familiar ? familiarData(row.f,captain,plan,art.familiar ?? {}) :
         npcData(row.f,captain,plan.revision,art.followers?.[row.f.slot] ?? {},config,review,shield);
       if (row.actor) {
         try {

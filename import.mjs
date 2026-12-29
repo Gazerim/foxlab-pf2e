@@ -71,7 +71,9 @@ function parseFamiliar(raw, hero) {
   });
   check(abilities.length > 0);
   const label = type === "Standard Familiar" ? "Фамильяр" : type;
-  return {name:label + " · " + hero, type, ability:raw.ability ?? null, abilities};
+  const personalName = raw.name === undefined ? null : text(raw.name,160).replace(/[<>\x00-\x1f]/g,"").trim() || null;
+  return {name:personalName ?? label + " · " + hero, personalName, type, ability:raw.ability ?? null, abilities,
+    portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
 
 function follower(raw, level) {
