@@ -14,6 +14,7 @@ const raw = {
 test("old packets omit animals and invalid NPC data is rejected",()=>{
   assert.deepEqual(parse(raw).animals,[]);
   assert.equal(parse(raw).construct,null);
+  assert.equal(parse(raw).eidolon,null);
   const a={slot:1,type:"Test",tier:"Young",size:"Small",hp:10,ac:14,attributes:[2,2,1,-4,1,1],
     saves:{Fortitude:4,Reflex:5,Will:4},perception:4,speed:30,skills:{},traits:[],strikes:[],actions:[]};
   const construct = {...a,type:"Construct Companion",tier:"Prototype"};
@@ -21,6 +22,13 @@ test("old packets omit animals and invalid NPC data is rejected",()=>{
     ...[{range:80},{boost:"@bad"},{traits:["unknown"]}].map(s=>({strikes:[{
       name:"Test",attack:3,traits:[],damage:"1d4",damageType:"piercing",...s}]}))]) {
     assert.throws(()=>parse({...raw,construct:{...construct,...patch}}));
+  }
+  const hit = {name:"Test",attack:12,damage:"1d6+3",damageType:"slashing",traits:["agile"]};
+  const eidolon = {...a,type:"Test Eidolon",strikes:[hit,hit]};
+  for (const patch of [{size:"Tiny"},{type:"Unknown"},{art:{token:"external"}},
+    {resistances:[{type:"unknown",value:1}]},{strikes:[]},
+    ...[{range:80},{traits:["unknown"]},{damage:"1d6+@bad"}].map(s=>({strikes:[hit,{...hit,...s}]}))]) {
+    assert.throws(()=>parse({...raw,eidolon:{...eidolon,...patch}}));
   }
   const parseAnimal = data=>parse({...raw,animals:[{...a,...data}]});
   assert.equal(parseAnimal({flags:{},uuid:"invalid"}).animals[0].flags,undefined);
