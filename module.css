@@ -22,3 +22,5 @@ dialog.foxlab-dialog { box-sizing:border-box; width:min(94vw,510px); max-height:
 .foxlab-replace strong + details { margin-top:10px }
 .foxlab-replace footer { position:sticky; bottom:-22px; background:#202430; padding:14px 0 18px;
   margin-bottom:-22px; border-top:1px solid #414a59 }
+.item.action .foxlab-controls { display:flex; flex:0 0 100%; gap:4px; flex-wrap:wrap; padding:3px 0 }
+.item.action .foxlab-controls button { flex:0 0 auto; width:auto; height:auto; line-height:1.5; padding:2px 6px }

@@ -16,7 +16,7 @@ jobs:
       - run: node --check module.mjs && node --test
       - name: Assemble package
         run: |
-          zip -X foxlab-pf2e.zip module.json module.mjs import.mjs followers.mjs module.css README.md
+          zip -X foxlab-pf2e.zip module.json module.mjs import.mjs followers.mjs abilities.mjs effects.mjs module.css README.md
           unzip -t foxlab-pf2e.zip
           unzip -p foxlab-pf2e.zip module.json | cmp - module.json
       - uses: actions/upload-artifact@v4

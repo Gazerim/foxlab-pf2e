@@ -1,5 +1,8 @@
 import {ID, parse, resolve, canReplace, replacementBlocker} from "./import.mjs";
 import {previewRoster, checkRoster, importActors} from "./followers.mjs";
+import {registerFollowerEffects} from "./effects.mjs";
+
+registerFollowerEffects(Hooks);
 
 const actorClass = () => CONFIG.Actor.documentClass;
 const allowed = target => target ? canReplace(target.actor, game)
@@ -197,7 +200,7 @@ async function preview(raw, target = null) {
         card.append(info);
         box.append(card);
       }
-      box.append(node("p","Атаки и навыки попадут на лист NPC. Способности будут в описании. При замене прежние предметы, эффекты и заметки NPC будут перезаписаны."));
+      box.append(node("p","На листах NPC появятся атаки, навыки, действия, реакции и пассивные способности. При замене прежние предметы, эффекты и заметки NPC будут перезаписаны."));
     }
     const portraits = [plan,...plan.followers].filter(f=>f.portrait || f.token);
     const include = node("input");
