@@ -21,6 +21,21 @@ function pack(...rows) {
     }
   };
 }
+test("familiar artwork accepts only embedded JPEG and PNG, independently of hero art", () => {
+  const pet = {type:"Standard Familiar",abilities:[{name:"Flier"}]};
+  const parsePet = data=>parse({...raw,familiar:{...pet,...data}}).familiar;
+  assert.equal(parsePet({}).name,"Фамильяр · Aster");
+  const f = parsePet({name:"  Лис & Искра  ",art:{portrait:"/9j/AAAA",token:"iVBORw0KGgo="},img:"remote"});
+  assert.equal(f.name,"Лис & Искра");
+  assert.equal(f.portrait,"data:image/jpeg;base64,/9j/AAAA");
+  assert.equal(f.token,"data:image/png;base64,iVBORw0KGgo=");
+  assert.equal(f.img,undefined);
+  for (const art of [{token:"https://example.invalid"}, {portrait:"iVBORw0KGgo="},
+                     {token:"iVBORw0KGgo"+"A".repeat(370000)}, {portrait:"/9j/"+"A".repeat(620000)}]) {
+    assert.throws(()=>parsePet({art}));
+  }
+});
+
 test("familiar uses only installed actions, validated choices and inert fallback text", async () => {
   const choose = (flag,...values)=>({key:"ChoiceSet",flag,choices:values.map(value=>({value}))});
   const abilities = [

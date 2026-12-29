@@ -97,6 +97,43 @@ test("native familiar belongs to the selected master, including copies and repea
   assert.equal(world.actors.get("6").items[0].name,"New");
 });
 
+test("familiar name and uploaded images are isolated, optional and reversible", async () => {
+  const {world,run} = setup();
+  const make = name=>resolve(parse({...base,followers:[npc],familiar:{
+    type:"Example",name,abilities:[{name:"Flier"}],art:{portrait:"/9j/AAAA",token:"iVBORw0KGgo="}
+  }}),new Map());
+  const {actor} = await run(await make("Ember"),null,{portrait:"hero.jpg",followers:{1:{token:"npc.png"}},
+    familiar:{portrait:"ember.jpg",token:"ember.png"}});
+  const pet = world.actors.get("3"), token=()=>pet.data.prototypeToken;
+  assert.equal(actor.data.img,"hero.jpg");
+  assert.equal(world.actors.get("2").data.prototypeToken.texture.src,"npc.png");
+  assert.equal(pet.name,"Ember");
+  assert.equal(pet.data.img,"ember.jpg");
+  assert.equal(token().name,"Ember");
+  assert.equal(token().texture.src,"ember.png");
+  token().texture.scaleX=1.2;
+  token().ring={enabled:true,custom:true};
+  await run(await make("Spark"),target(actor),{familiar:{portrait:"spark.jpg"}});
+  assert.equal(pet.name,"Spark");
+  assert.equal(token().name,"Spark");
+  assert.equal(pet.data.img,"spark.jpg");
+  assert.equal(token().texture.src,"ember.png");
+  assert.equal(token().ring.enabled,true);
+  token().name="Local";
+  await run(await make(undefined),target(actor),{familiar:{token:"spark.png"}});
+  assert.equal(pet.name,"Spark");
+  assert.equal(token().name,"Local");
+  assert.deepEqual(token().texture,{scaleX:1.2,src:"spark.png"});
+  assert.deepEqual(token().ring,{enabled:false,custom:true});
+  assert.equal(pet.data.img,"spark.jpg");
+  const before=target(pet).snapshot;
+  await run(await make(undefined),target(actor));
+  assert.equal(target(pet).snapshot,before);
+  pet.failItems=true;
+  await assert.rejects(run(await make("Wrong"),target(actor),{familiar:{portrait:"bad.jpg",token:"bad.png"}}),/items/);
+  assert.equal(target(pet).snapshot,before);
+});
+
 test("ambiguous or stale native familiar, permission changes and rollback", async () => {
   const {world,run} = setup();
   const {actor} = await run(await plan(npc));

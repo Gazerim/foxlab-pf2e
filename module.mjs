@@ -144,6 +144,19 @@ function attachBackup(box, target, dialog = box) {
   dialog.addEventListener("close", () => URL.revokeObjectURL(link.href), {once:true});
 }
 
+function previewCard(owner) {
+  const card = node("div");
+  card.className = "foxlab-hero";
+  for (const [field,label] of [["portrait","Портрет"],["token","Токен"]]) {
+    if (!owner[field]) continue;
+    const image = node("img");
+    image.alt = label;
+    image.src = owner[field];
+    card.append(image);
+  }
+  return card;
+}
+
 async function preview(raw, target = null) {
   if (busy) return;
   if (!allowed(target)) return notify("Недостаточно прав для импорта или актёр недоступен.");
@@ -164,15 +177,7 @@ async function preview(raw, target = null) {
       attachBackup(box, target);
       box.append(node("p", "Новый персонаж"));
     }
-    const hero = node("div");
-    hero.className = "foxlab-hero";
-    for (const [field, label] of [["portrait","Портрет"], ["token","Токен"]]) {
-      if (!plan[field]) continue;
-      const image = node("img");
-      image.alt = label;
-      image.src = plan[field];
-      hero.append(image);
-    }
+    const hero = previewCard(plan);
     const identity = plan.entries.filter(e => ["ancestry","heritage","background","class"].includes(e.kind));
     const name = node("div");
     name.append(node("strong", plan.name), node("p", "Ур. " + plan.system.details.level.value +
@@ -184,11 +189,15 @@ async function preview(raw, target = null) {
     const familiar = roster.find(row=>row.familiar);
     if (familiar) {
       const {f, actor} = familiar;
-      box.append(node("strong",actor?"Обновить фамильяра «"+actor.name+"»":"Создать фамильяра «"+f.name+"»"),
+      const card = previewCard(f), info = node("div");
+      info.append(node("strong",actor?"Обновить фамильяра «"+actor.name+"»":"Создать фамильяра «"+f.name+"»"),
         node("p",f.type+" · Хозяин — "+plan.name+(f.ability?" · "+f.ability.toUpperCase():"")));
+      if (actor && f.personalName && actor.name!==f.name) info.append(node("p","Новое имя · "+f.name));
+      card.append(info);
+      box.append(card);
       details(box,"Способности фамильяра",f.abilities.map(a=>[a.name,...a.choices].join(" · ")),true);
       if (actor) {
-        box.append(node("p","Будут заменены способности из компендиума фамильяров и ранее добавленные модулем. Имя, изображения, остальные предметы и эффекты сохранятся."));
+        box.append(node("p","Будут заменены способности из компендиума фамильяров и ранее добавленные модулем. Если имя или изображения не переданы, прежние сохранятся. Остальные предметы и эффекты сохранятся."));
         attachBackup(box,familiar,box);
       }
     }
@@ -196,14 +205,7 @@ async function preview(raw, target = null) {
       box.append(node("strong","Последователи · "+plan.followers.length));
       for (const row of roster.filter(row=>!row.familiar)) {
         const {f,actor} = row;
-        const card = node("div");
-        card.className = "foxlab-hero";
-        for (const src of [f.portrait,f.token]) {
-          if (!src) continue;
-          const img = node("img");
-          img.src = src;
-          card.append(img);
-        }
+        const card = previewCard(f);
         const info = node("div");
         info.append(node("strong",f.slot+" · "+f.name),node("p",f.type+" · "+f.tier+(f.active?" · Активный":"")),
           node("span",actor?"Заменить NPC «"+actor.name+"»":"Создать NPC"));
@@ -213,7 +215,7 @@ async function preview(raw, target = null) {
       }
       box.append(node("p","На листах NPC появятся атаки, навыки, действия, реакции и пассивные способности. При замене прежние предметы, эффекты и заметки NPC будут перезаписаны."));
     }
-    const portraits = [plan,...plan.followers].filter(f=>f.portrait || f.token);
+    const portraits = [plan,...roster.map(row=>row.f)].filter(f=>f.portrait || f.token);
     const include = node("input");
     include.type = "checkbox";
     if (portraits.length) {
@@ -249,10 +251,10 @@ async function preview(raw, target = null) {
     if (!submit) return;
     checkRoster(roster,target,game,actorClass());
     if (!allowed(target)) return;
-    const art = {followers:{}};
+    const art = {followers:{},familiar:{}};
     if (include.checked) {
       for (const owner of portraits) {
-        const images = owner===plan ? art : (art.followers[owner.slot]={});
+        const images = owner===plan ? art : owner===plan.familiar ? art.familiar : (art.followers[owner.slot]={});
         for (const slot of ["portrait","token"]) {
           if (!owner[slot]) continue;
           try {
