@@ -201,13 +201,14 @@ async function preview(raw, target = null) {
         attachBackup(box,familiar,box);
       }
     }
-    if (plan.animals.length) {
-      plan.review = plan.review.filter(s=>!s.startsWith("Спутники · "));
-      box.append(node("strong","Животные-спутники · "+plan.animals.length));
-      for (const row of roster.filter(row=>row.f.animal)) {
+    if (plan.animals.length || plan.construct) {
+      plan.review = plan.review.filter(s=>!s.startsWith("Спутники · ") && !s.startsWith("Конструкт · "));
+      if (plan.animals.length) box.append(node("strong","Животные-спутники · "+plan.animals.length));
+      for (const row of roster.filter(row=>row.f.animal || row.f.construct)) {
+        if (row.f.construct) box.append(node("strong","Конструкт"));
         const {f,actor} = row;
         const card = previewCard(f), info = node("div");
-        info.append(node("strong",f.slot+" · "+(f.personalName||actor?.name||f.name)),
+        info.append(node("strong",(f.construct?"":f.slot+" · ")+(f.personalName||actor?.name||f.name)),
           node("p",f.type+" · "+f.tier+(f.active?" · Активный":"")),
           node("span",actor?"Обновить NPC «"+actor.name+"»":"Создать NPC"));
         if (actor) attachBackup(info,row,box);
@@ -218,7 +219,7 @@ async function preview(raw, target = null) {
     }
     if (plan.followers.length) {
       box.append(node("strong","Последователи · "+plan.followers.length));
-      for (const row of roster.filter(row=>!row.familiar && !row.f.animal)) {
+      for (const row of roster.filter(row=>!row.familiar && !row.f.animal && !row.f.construct)) {
         const {f,actor} = row;
         const card = previewCard(f);
         const info = node("div");
@@ -266,10 +267,10 @@ async function preview(raw, target = null) {
     if (!submit) return;
     checkRoster(roster,target,game,actorClass());
     if (!allowed(target)) return;
-    const art = {followers:{},animals:{},familiar:{}};
+    const art = {followers:{},animals:{},familiar:{},construct:{}};
     if (include.checked) {
       for (const owner of portraits) {
-        const images = owner===plan ? art : owner===plan.familiar ? art.familiar : ((owner.animal ? art.animals : art.followers)[owner.slot]={});
+        const images = owner===plan ? art : owner===plan.familiar ? art.familiar : owner===plan.construct ? art.construct : ((owner.animal ? art.animals : art.followers)[owner.slot]={});
         for (const slot of ["portrait","token"]) {
           if (!owner[slot]) continue;
           try {
@@ -282,6 +283,7 @@ async function preview(raw, target = null) {
     const {actor, review} = await importActors(plan,roster,target,game,actorClass(),art,CONFIG.PF2E);
     ui.notifications.info((target ? "foxLab · Актёр обновлён." : "foxLab · Актёр создан.")+
       (familiar?(familiar.actor?" Фамильяр обновлён.":" Фамильяр создан."):"")+
+      (plan.construct?" Конструкт · 1":"")+
       (plan.animals.length?" Спутников · "+plan.animals.length:"")+
       (plan.followers.length?" Последователей · "+plan.followers.length:""));
     actor.sheet.render({force:true});

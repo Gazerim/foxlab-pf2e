@@ -25,6 +25,45 @@ const animal = {slot:1,type:"Test Beast",tier:"Mature",size:"Huge",attributes:[3
   actions:[{name:"Support",cost:1,description:"Synthetic benefit",rules:[{}]}]};
 const animalPlan = (...animals)=>resolve(parse({...base,animals,followers:[npc]}),new Map());
 
+test("construct is linked by master, refreshes its own items and ignores old packets", async ()=>{
+  const {world,run} = setup();
+  const construct = {...animal,slot:99,type:"Construct Companion",tier:"Advanced",size:"Medium",
+    tremorsense:true,coating:true,strikes:[{...animal.strikes[0],range:30,traits:["propulsive"],boost:"cold",persistent:true}]};
+  const data = async patch=>resolve(parse({...base,construct:{...construct,...patch}}),new Map());
+  const p = await data({name:"Ash"});
+  const {actor} = await run(p,null,{construct:{portrait:"a.jpg",token:"t.png"}});
+  const first = world.actors.get("2");
+  assert.equal(first.getFlag(ID,"constructMaster"),actor.id);
+  assert.equal(first.getFlag(ID,"animalMaster"),undefined);
+  assert.equal(first.items[0].system.range.increment,30);
+  assert.equal(first.items[0].system.damageRolls.persistent.category,"persistent");
+  assert.equal(first.system.attributes.resistances[0].value,5);
+  assert.equal(first.system.perception.senses[0].type,"tremorsense");
+  first.data.items.push({name:"local"});
+  await run(p);
+  world.user.create=false;
+  await run(await data({hp:90}),target(actor));
+  await run(await plan(),target(actor));
+  assert.equal(first.items.length,3);
+  assert.equal(first.items[0].name,"local");
+  assert.equal(first.system.attributes.hp.max,90);
+  assert.equal(first.name,"Ash");
+  assert.equal(first.data.img,"a.jpg");
+  assert.equal(first.data.prototypeToken.texture.src,"t.png");
+  assert.equal(world.actors.size,4);
+  const copy = world.actors.get("4");
+  assert.equal(copy.system.attributes.hp.max,72);
+  first.writable=false;
+  await assert.rejects(run(p,target(actor)),/Нет права/);
+  first.writable=true;
+  const before=first.toObject();
+  first.failItems=true;
+  await assert.rejects(run(p,target(actor)),/items/);
+  assert.deepEqual(first.toObject(),before);
+  copy.data.flags[ID].constructMaster=actor.id;
+  assert.throws(()=>previewRoster(p,target(actor),world),/Несколько NPC/);
+});
+
 test("animal slots are independent from names, other actors, copies and local items", async ()=>{
   const {world,run} = setup();
   const data = await animalPlan({...animal,name:"Ash"},{...animal,slot:2,name:"Ash"});
