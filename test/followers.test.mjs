@@ -114,7 +114,9 @@ test("copies get independent rosters even with identical names and roles", async
   assert.deepEqual(a.data.ownership,{friend:2});
   assert.deepEqual(a.data.prototypeToken.texture,{src:"t.png",scaleX:1.4});
   assert.equal(a.data.img,"a.jpg");
-  assert.equal(a.items.size,4);
+  assert.equal(a.items.size,12);
+  assert.equal(a.items.filter(i=>i.name==="Energy Deflection").length,1);
+  assert.equal(a.items.filter(i=>i.system?.damageRolls?.splash).length,2);
   assert.equal(world.actors.get("5").name,"Ash");
   assert.equal(world.actors.get("3"),b);
   await run(await plan(),target(actor));

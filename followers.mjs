@@ -1,4 +1,5 @@
 import {ID, checkTarget, create, replace, replacementBlocker} from "./import.mjs";
+import {abilities, equipShield, getShield} from "./abilities.mjs";
 
 // A file can describe numbered slots. Only the chosen world actor determines
 // which NPCs those slots refer to. Copies of a captain start with a new roster.
@@ -44,7 +45,7 @@ const attacks = new Map([
   ["Energy blast",["energy","magical"]]
 ]);
 
-function npcItems(f, review) {
+function npcItems(f, review, shield) {
   const items = [...f.lore];
   for (const strike of f.strikes) {
     const weapon = attacks.get(strike.name);
@@ -66,23 +67,41 @@ function npcItems(f, review) {
       damageRolls.base.damage = dice+"+"+Math.max(0,Number(flat || 0)-bonus);
       damageRolls.energy = {damage:String(bonus),damageType:f.damage[0]};
     }
-    if (strike.name==="Scalpel" && f.tier!=="Novice") {
-      damageRolls.bleed = {damage:f.tier==="Exceptional"?"2":"1",damageType:"bleed",category:"persistent"};
+    const slug = strike.name.toLowerCase().replaceAll(" ","-");
+    const system = {slug,bonus:{value:strike.attack},traits:{value:traits},range,damageRolls};
+    const flags = {[ID]:{strike:slug}};
+    if (energy || dagger) {
+      traits.push(f.damage[0]);
+      flags[ID].energy = dagger?"energy":"base";
     }
-    const system = {bonus:{value:strike.attack},traits:{value:traits},range,damageRolls};
-    items.push({type:"melee",name:strike.name,system});
+    items.push({type:"melee",name:strike.name,system,flags});
     if (strike.name==="Dagger") {
       const thrown = structuredClone(system);
       thrown.traits.value = [...traits.filter(t=>t!=="finesse"),"thrown"];
       thrown.range = {increment:10,max:null};
-      items.push({type:"melee",name:"Dagger (thrown)",system:thrown});
+      thrown.slug = "dagger-thrown";
+      items.push({type:"melee",name:"Dagger (thrown)",system:thrown,flags:structuredClone(flags)});
+    }
+    if (energy && f.type==="Adept") {
+      for (const [fatal,far,splash] of [[true,true,false],[true,false,true],[false,true,true]]) {
+        const shaped = structuredClone(system);
+        const pair = [fatal && "fatal d8",far && "120 ft",splash && "splash"].filter(Boolean);
+        shaped.slug = "spellshaped-"+pair.join("-").replaceAll(" ","-");
+        if (fatal) shaped.traits.value.push("fatal-d8");
+        if (far) shaped.range.max = 120;
+        if (splash) shaped.damageRolls.splash = {damage:strike.damage.split("d")[0],damageType:f.damage[0],category:"splash"};
+        items.push({type:"melee",name:"Spellshaped Blast · "+pair.join(" + "),system:shaped,flags:structuredClone(flags)});
+      }
     }
   }
-  if (f.damage.length) review.push(f.name+" · выбран урон "+f.damage[0]+". Другие типы урона переключайте вручную.");
-  return items;
+  if (f.type==="Shieldbearer") {
+    if (shield) items.push(equipShield(f,shield));
+    else review.push(f.name+" · не найден Steel Shield. Для Shield Block добавьте щит вручную.");
+  }
+  return items.concat(abilities(f));
 }
 
-function npcData(f, captain, revision, art, config, review) {
+function npcData(f, captain, revision, art, config, review, shield) {
   const system = structuredClone(f.system);
   const slug = s=>s.toLowerCase().replaceAll(" ","-");
   for (const trait of f.traits.map(slug)) {
@@ -98,8 +117,8 @@ function npcData(f, captain, revision, art, config, review) {
   system.details.languages = {value,details:other.join(", ")};
   const description = [f.ancestry,f.type,f.tier,f.active?"Активный":"Резерв"].join(" · ");
   system.details.publicNotes = [description,...f.abilities].map(line=>"<p>"+line+"</p>").join("");
-  return {type:"npc", name:f.name, system, items:npcItems(f,review),
-    flags:{[ID]:{captain:captain.id,slot:f.slot,revision,active:f.active}},
+  return {type:"npc", name:f.name, system, items:npcItems(f,review,shield),
+    flags:{[ID]:{captain:captain.id,slot:f.slot,revision,active:f.active,role:f.type,tier:f.tier,damage:f.damage}},
     ...(art.portrait ? {img:art.portrait} : {}),
     prototypeToken:{name:f.name,actorLink:true,...(art.token ? {texture:{src:art.token},ring:{enabled:false}} : {})}};
 }
@@ -127,7 +146,7 @@ async function updateNpc(row, source, world) {
   if (source.items.length) {
     if (!row.actor.canUserModify(world.user,"update")) throw Error("Изменились права на запись.");
     const added = await row.actor.createEmbeddedDocuments("Item",source.items);
-    if (added.length!==source.items.length) throw Error("Не удалось записать атаки и навыки "+source.name+".");
+    if (added.length!==source.items.length) throw Error("Не удалось записать предметы и способности "+source.name+".");
   }
 }
 
@@ -154,6 +173,7 @@ async function undo(rows, world, error) {
 }
 
 export async function importActors(plan, roster, target, world, ActorClass, art, config={}) {
+  const shield = roster.some(row=>row.f.type==="Shieldbearer") ? await getShield(world) : null;
   checkRoster(roster,target,world,ActorClass);
   if (target && replacementBlocker(plan)) throw Error(replacementBlocker(plan));
   if (!target && !ActorClass.canUserCreate(world.user)) throw Error("Нет права создавать актёров.");
@@ -168,7 +188,7 @@ export async function importActors(plan, roster, target, world, ActorClass, art,
     for (const row of roster) {
       if (target) checkTarget(target,world);
       checkRow(row,captain,world,ActorClass);
-      const source = npcData(row.f,captain,plan.revision,art.followers?.[row.f.slot] ?? {},config,review);
+      const source = npcData(row.f,captain,plan.revision,art.followers?.[row.f.slot] ?? {},config,review,shield);
       if (row.actor) {
         try { await updateNpc(row,source,world); }
         finally { changes.push({...row,written:JSON.stringify(row.actor.toObject())}); }
@@ -176,7 +196,7 @@ export async function importActors(plan, roster, target, world, ActorClass, art,
         const actor = await ActorClass.create({...source,folder:owner.folder,ownership:owner.ownership},{renderSheet:false});
         if (!actor) throw Error("Foundry отменил создание "+row.f.name+".");
         changes.push({actor,written:JSON.stringify(actor.toObject())});
-        if (actor.items.size < source.items.length) throw Error("Не все атаки и навыки добавлены · "+row.f.name);
+        if (actor.items.size < source.items.length) throw Error("Не все предметы и способности добавлены · "+row.f.name);
       }
     }
     return result ?? await replace(plan,target,world,art);

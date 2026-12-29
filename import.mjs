@@ -46,9 +46,9 @@ function image(value, token) {
 }
 
 const followerTypes = ["Berserker","Medic","Scout","Sharpshooter","Shieldbearer","Adept"];
-const tiers = ["Novice","Experienced","Veteran","Exceptional"];
+export const tiers = ["Novice","Experienced","Veteran","Exceptional"];
 const sizes = new Map([["Tiny","tiny"],["Small","sm"],["Medium","med"],["Large","lg"]]);
-const energy = ["acid","cold","electricity","fire","mental","poison","void","force","sonic","spirit","vitality"];
+export const energy = ["acid","cold","electricity","fire","mental","poison","void","force","sonic","spirit","vitality"];
 function plain(value, limit = 160) {
   const result = text(value, limit).replace(/[<>&@\[\]{}\x00-\x1f]/g,"").trim();
   check(result);
