@@ -199,6 +199,7 @@ test("Captain uses pack choices and permits Additional Follower up to the pack l
   assert.deepEqual(plan.matched[0].source.system.rules.map(r=>r.selection),
     ["diplomacy","Compendium.Group Impression"]);
   assert.ok(plan.matched[1].granted);
+  assert.equal(plan.matched[0].source.system.rules[0].choices[0].value,"diplomacy");
   const actor = {
     items:[],system:{},
     async createEmbeddedDocuments(kind,[source]) {
@@ -332,6 +333,79 @@ test("do not import rules, UUIDs, arbitrary locations or unknown rune keys from 
   assert.ok(get("Rogue Dedication").source.system.rules.every(r=>!r.selection));
   assert.deepEqual(get("Leather Armor").source.system.runes,{potency:1,resilient:0,property:[]});
   assert.ok(plan.review.some(s=>s.includes("not a rune")));
+});
+
+test("preselect heritage, nested multiclass grants, skill mastery and independent archetype slots",async()=>{
+  const grant = flag=>({key:"GrantItem",uuid:"{item|flags.system.rulesSelections."+flag+"}"});
+  const feat = (name,traits,...rules)=>["feat", name, {category:"class", traits:{value:traits}, rules}];
+  const packs = new Map([
+    ["pf2e.heritages",pack(["heritage","Versatile Human",{rules:[choice("versatileHeritage")]}])],
+    ["pf2e.classes",pack(["class","Guardian"])],
+    ["pf2e.feats-srd",pack(
+      feat("Fleet",["general"]),feat("Natural Ambition",["human"],choice("naturalAmbition")),
+      feat("Bodyguard",["guardian"]),feat("Guarded Advance",["guardian"]),
+      feat("Multitalented",["human"],choice("multitalented"),grant("multitalented")),
+      feat("Rogue Dedication",["multiclass"],choice("rogueDedication",[{value:"system.skills.stealth.rank"}]),
+           choice("skillFeat"),grant("skillFeat")),
+      feat("Quick Jump",["skill"]),feat("Skill Mastery",["archetype"],choice("skillMaster"),choice("skillExpert"),
+           choice("skillMastery"),grant("skillMastery")),feat("Cat Fall",["skill"])
+    )]
+  ]);
+  const packet = {...raw, level:10, identity:{heritage:"Versatile Human",class:"Guardian"},
+    skills:{},equipment:[],spells:[],copper:0,choices:{rogueSkill:"Stealth",rogueSkillFeat:"Quick Jump"},
+    feats:["Fleet","Natural Ambition","Bodyguard","Guarded Advance (Guardian)","Multitalented",
+           "Rogue Dedication","Quick Jump","Skill Mastery (Rogue)","Cat Fall"],
+    featSlots:[null,slot("ancestry",1),null,slot("class",6),slot("ancestry",9),null,null,null,null],
+    featDetails:[{level:1,source:"Versatile Human"},{level:1},{level:1,source:"Natural Ambition"},{level:6},
+      {level:9},{level:9,source:"Multitalented"},{level:9,source:"Rogue Dedication"},
+      {level:10,archetype:true,master:"Medicine",expert:"Arcana"},{level:10,source:"Skill Mastery (Rogue)"}]};
+  const plan=await resolve(parse(packet),packs);
+  const rules=name=>plan.matched.find(e=>e.name===name).source.system.rules;
+  assert.equal(rules("Versatile Human")[0].selection,"Compendium.Fleet");
+  assert.equal(rules("Natural Ambition")[0].selection,"Compendium.Bodyguard");
+  assert.deepEqual(rules("Multitalented")[1].preselectChoices,
+    {rogueDedication:"system.skills.stealth.rank",skillFeat:"Compendium.Quick Jump"});
+  assert.deepEqual(rules("Skill Mastery (Rogue)").slice(0,3).map(r=>r.selection),
+    ["medicine","arcana","Compendium.Cat Fall"]);
+  const actor={items:[],system:{},feats:new Map([["archetype",{slots:{"archetype-10":{}}}]]),
+    async createEmbeddedDocuments(_,ss){this.items.push(...ss);return ss}};
+  await create(plan,{create:async()=>actor});
+  assert.equal(actor.items.find(i=>i.name==="Guarded Advance").system.location,"class-6");
+  assert.equal(actor.items.find(i=>i.name==="Skill Mastery").system.location,"archetype-10");
+  assert.throws(()=>parse({...packet,featDetails:[]}));
+  assert.throws(()=>parse({...packet,featDetails:packet.featDetails.map(d=>({...d,archetype:true}))}));
+  packs.set("pf2e.feats-srd",pack(feat("Guarded Advance",["archetype"])));
+  assert.ok(!(await resolve(parse(packet),packs)).matched.some(e=>e.name==="Guarded Advance (Guardian)"));
+});
+
+test("innate spells retain their item, tradition and daily uses even when a spell is also known",async()=>{
+  const packs=new Map([
+    ["pf2e.spells-srd",pack(["spell","Light",{traits:{value:["cantrip"]}}],["spell","Darkness",{level:{value:2}}])],
+    ["pf2e.equipment-srd",pack(["equipment","Charm",{traits:{value:["invested"]}}])]
+  ]);
+  const packet={...raw,identity:{},feats:[],skills:{},copper:0,spells:["Light"],
+    equipment:[{name:"Charm",quantity:1,equipped:true,invested:true}],itemSpells:[
+      {name:"Light",item:1,rank:2,uses:0,tradition:"divine"},
+      {name:"Darkness",item:1,rank:3,uses:2,tradition:"occult"}]};
+  const plan=await resolve(parse(packet),packs);
+  const actor={items:[],system:{},async createEmbeddedDocuments(_,ss){
+    return ss.map(s=>{const doc={...s,id:String(this.items.length),sourceId:s._stats?.compendiumSource};
+      this.items.push(doc);return doc});
+  }};
+  await create(plan,{create:async()=>actor});
+  const spells=actor.items.filter(i=>i.type==="spell");
+  assert.equal(spells.length,3);
+  const groups=spells.map(s=>actor.items[s.system.location.value].system);
+  assert.deepEqual(groups.map(g=>g.prepared.value),["prepared","innate","innate"]);
+  assert.equal(groups[1].tradition.value,"divine");
+  assert.equal(groups[2].ability.value,"cha");
+  assert.deepEqual(spells[2].system.location.uses,{max:2,value:2});
+  assert.equal(spells[2].system.location.heightenedLevel,3);
+  for (const bad of [{item:0},{tradition:"other"},{rank:99},{uses:-1}]) {
+    assert.throws(()=>parse({...packet,itemSpells:[{...packet.itemSpells[0],...bad}]}));
+  }
+  packs.delete("pf2e.equipment-srd");
+  assert.ok(!(await resolve(parse(packet),packs)).matched.some(e=>e.innate));
 });
 
 test("old files use the first available compatible slot and keep the system's prompts",async()=>{

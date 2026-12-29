@@ -11,6 +11,12 @@ const packs = {
 };
 const minds = [["subconsciousMind", "Subconscious Mind"], ["consciousMind", "Conscious Mind"]];
 const groups = ["ancestry", "class", "skill", "general"];
+const featAliases = new Map([
+  ["scurry awakened animal",["scurry","awakened-animal"]],
+  ["guarded advance guardian",["guarded advance","guardian"]],
+  ["skill mastery rogue",["skill mastery","archetype"]],
+  ["skill mastery investigator",["skill mastery","archetype"]]
+]);
 const armorProperties = new Set((
   "acidResistant advancing aimAiding antimagic assisting bitter coldResistant convincing deathless " +
   "electricityResistant energyAdaptive ethereal fireResistant fortification glamered gliding " +
@@ -225,12 +231,27 @@ export function parse(raw) {
   check(new Set(followers.map(f=>f.slot)).size === followers.length && followers.filter(f=>f.active).length<=1);
   const feats = list(raw.feats);
   if (raw.featSlots !== undefined) check(list(raw.featSlots).length === feats.length);
+  if (raw.featDetails !== undefined) check(list(raw.featDetails).length === feats.length);
   for (const [i, label] of feats.entries()) {
     const feat = {kind:"feat", name:text(label)};
     const slot = raw.featSlots?.[i];
     if (slot != null) {
       check(groups.includes(slot.group));
       feat.slot = {group:slot.group, level:integer(slot.level, 1, level)};
+    }
+    const detail = raw.featDetails?.[i];
+    if (detail) {
+      feat.taken = integer(detail.level, 1, level);
+      if (detail.archetype) {
+        check(!slot && feat.taken % 2 === 0);
+        feat.slot = {group:"archetype", level:feat.taken};
+      }
+      if (detail.source && !feat.slot) feat.from = text(detail.source);
+      for (const field of ["master","expert","skill"]) {
+        if (!detail[field]) continue;
+        const key = normalize(text(detail[field]));
+        if (skills.has(key)) feat[field] = key;
+      }
     }
     entries.push(feat);
   }
@@ -257,6 +278,15 @@ export function parse(raw) {
     entries.push(entry);
   }
   const purchases=entries.filter(e=>e.slotNumber);
+  for (const spell of list(raw.itemSpells ?? [], 200)) {
+    const origin = purchases[integer(spell.item, 1, purchases.length)-1];
+    check(origin.equipped && !origin.stowedIn);
+    const tradition = spell.tradition;
+    check(["arcane","divine","occult","primal"].includes(tradition));
+    entries.push({kind:"spell", name:text(spell.name), innate:{
+      item:origin.slotNumber, tradition, rank:integer(spell.rank,1,10), uses:integer(spell.uses,0,99)
+    }});
+  }
   parseGear(purchases,raw.review);
   for (const item of purchases) {
     if (!item.stowedIn) continue;
@@ -289,7 +319,7 @@ export function parse(raw) {
   const languages = list(raw.languages ?? [], 100).map(v => text(v));
   const slots = list(raw.slots ?? [], 11).map(v => integer(v, 0, 99));
   return {id:raw.id, name, revision:integer(raw.revision, 1, 2**31), system, entries, review, languages, slots, choices,
-    legacySlots:raw.featSlots === undefined, followers, animals, construct, eidolon, familiar:parseFamiliar(raw.familiar, name),
+    legacySlots:raw.featSlots === undefined && raw.featDetails === undefined, followers, animals, construct, eidolon, familiar:parseFamiliar(raw.familiar, name),
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
 
@@ -384,34 +414,86 @@ function prepareSelections(data, matched, sources, review) {
   }
 
   const feats = matched.filter(e => e.kind === "feat");
+  const grants = [];
   function grantedFeat(parent, flag, name, trait) {
-    if (!name) return;
-    const child = feats.find(e => normalize(e.name) === normalize(name) && !e.slot);
-    if (child?.source.system.traits?.value?.includes(trait) && select(parent.source, flag, child.uuid)) {
+    const child = feats.find(e => e !== parent && !e.slot && !e.granted && e.from && normalize(e.from) === normalize(parent.name)
+      && (!parent.taken || e.taken === parent.taken) && (!name || normalize(name) === normalize(e.name)))
+      ?? (name && feats.find(e => normalize(e.name) === normalize(name) && !e.slot && !e.from));
+    if (!child && !name) return;
+    const system = child?.source.system;
+    const valid = system && (trait === "class" ? system.category === "class" &&
+      system.traits?.value?.includes(normalize(cls?.name)?.replaceAll(" ","-"))
+      : trait === "ancestry" ? system.category === "ancestry" : system.traits?.value?.includes(trait));
+    if (valid && select(parent.source, flag, child.uuid)) {
       child.granted = true;
-    } else review.push(parent.name + " · " + name);
+      const rule = parent.source.system.rules.find(r => r.key === "GrantItem" &&
+        r.uuid?.endsWith(".rulesSelections."+flag+"}"));
+      if (rule) grants.push({rule, child});
+    } else review.push(parent.name + " · " + (name || child.name));
+  }
+  const grantsByName = new Map([
+    ["versatile human",["versatileHeritage","general"]], ["ancient elf",["ancientElf","multiclass"]],
+    ["natural ambition",["naturalAmbition","class"]], ["multitalented",["multitalented","multiclass"]],
+    ["general training",["feat","general"]], ["advanced general training",["advancedGeneralTraining","general"]],
+    ["ancestral paragon",["ancestralParagon","ancestry"]]
+  ]);
+  for (const parent of [heritage, ...feats]) {
+    const grant = grantsByName.get(normalize(parent?.name));
+    if (grant) grantedFeat(parent,grant[0],null,grant[1]);
   }
   for (const feat of feats) {
-    if (normalize(feat.name) === "captain dedication") {
+    const name = normalize(feat.name);
+    if (feat.skill && ["assurance","skill training"].includes(name)) {
+      select(feat.source,name === "assurance" ? "assurance" : "skill",feat.skill);
+    }
+    if (["skill mastery","skill mastery rogue","skill mastery investigator"].includes(name)) {
+      if (feat.master) select(feat.source,"skillMaster",feat.master);
+      if (feat.expert) select(feat.source,"skillExpert",feat.expert);
+      const choice = feat.source.system.rules?.find(r => r.key === "ChoiceSet" &&
+        ["skillMastery","skillMasteryRogue","skillMasteryInvestigator"].includes(r.flag));
+      if (choice) grantedFeat(feat,choice.flag,null,"skill");
+    }
+    if (name === "captain dedication") {
       const rule = feat.source.system.rules?.find(r=>r.key==="ChoiceSet" && r.flag==="skill");
-      const skill = normalize(choices.captainSkill);
-      if (skill && Array.isArray(rule?.choices) && rule.choices.some(c=>(c.value || c.skill)===skill)) {
+      const skill = feat.skill || normalize(choices.captainSkill);
+      const option = Array.isArray(rule?.choices) && rule.choices.find(c=>(c.value || c.skill)===skill);
+      if (option && ["intimidation","diplomacy"].includes(skill)) {
+        // Some system packs store Diplomacy in "skill". ChoiceSet only matches "value".
+        option.value ??= skill;
         rule.selection = skill;
       }
       if (["Group Impression","Group Coercion"].includes(choices.captainFeat)) {
         grantedFeat(feat, "feat", choices.captainFeat, "skill");
+      } else if (feats.some(e=>e.from===feat.name && e.source.system.traits?.value?.includes("skill"))) {
+        // Both normal choices are already known. The rules permit another level-one skill feat.
+        const fallback = feats.find(e=>e.from===feat.name && e.source.system.traits?.value?.includes("skill")
+          && e.source.system.level?.value === 1);
+        const rule = feat.source.system.rules?.find(r=>r.key==="ChoiceSet" && r.flag==="feat");
+        if (fallback && Array.isArray(rule?.choices) &&
+            ["group impression","group coercion"].every(n=>feats.some(e=>normalize(e.name)===n))) {
+          rule.choices.push({value:fallback.uuid});
+          grantedFeat(feat,"feat",fallback.name,"skill");
+        }
       }
     }
-    if (normalize(feat.name) === "rogue dedication") {
+    if (name === "rogue dedication") {
       const rule = feat.source.system.rules?.find(r => r.key === "ChoiceSet" && r.flag === "rogueDedication");
-      const path = "system.skills." + normalize(choices.rogueSkill) + ".rank";
+      const path = "system.skills." + (feat.skill || normalize(choices.rogueSkill)) + ".rank";
       const choice = Array.isArray(rule?.choices) && rule.choices.find(c => c.value === path);
       if (choice) rule.selection = choice.value;
       else if (choices.rogueSkill) review.push(feat.name + " · " + choices.rogueSkill);
       grantedFeat(feat, "skillFeat", choices.rogueSkillFeat, "skill");
     }
-    if (normalize(feat.name) === "basic trickery") {
+    if (name === "basic trickery") {
       grantedFeat(feat, "basicTrickery", choices.basicTrickery, "rogue");
+    }
+  }
+  // GrantItem creates a fresh copy from its pack, bypassing our prepared child.
+  for (const {rule,child} of grants) {
+    for (const choice of child.source.system.rules ?? []) {
+      if (choice.key === "ChoiceSet" && choice.flag && choice.selection != null) {
+        (rule.preselectChoices ??= {})[choice.flag] = choice.selection;
+      }
     }
   }
 }
@@ -450,7 +532,8 @@ function familiarItem(entry, sources, review) {
 
 export async function resolve(data, collection, languages = {}) {
   const sources = new Map(), matched = [];
-  const review = data.review.filter(line=>!data.familiar || !line.startsWith("Фамильяр · "));
+  const review = data.review.filter(line=>(!data.familiar || !line.startsWith("Фамильяр · ")) &&
+    (!line.startsWith("Врождённые заклинания предметов · ") || !data.entries.some(e=>e.innate)));
   const known = new Set(Object.keys(languages));
   const learned = [];
   for (const name of data.languages) {
@@ -488,10 +571,10 @@ export async function resolve(data, collection, languages = {}) {
       const ids = new Set();
       for (const entry of entries) {
         const key = normalize(entry.name);
-        // AoN adds the ancestry to distinguish this from the Gremlin feat.
-        if (kind === "feat" && key === "scurry awakened animal" && !byName.has(key) && byName.has("scurry")) {
-          byName.set(key, byName.get("scurry"));
-          entry.requireTrait = "awakened-animal";
+        const alias = featAliases.get(key);
+        if (kind === "feat" && alias && !byName.has(key) && byName.has(alias[0])) {
+          byName.set(key, byName.get(alias[0]));
+          entry.requireTrait = alias[1];
         }
         if (kind==="equipment"&&!byName.has(key)) {
           const fallback=normalize(baseName(entry.name));
@@ -521,6 +604,17 @@ export async function resolve(data, collection, languages = {}) {
       continue;
     }
     const source = itemSource(doc);
+    if (entry.innate) {
+      const origin = matched.find(e=>e.slotNumber === entry.innate.item);
+      const traits = source.system.traits?.value ?? [];
+      if (!origin || (origin.source.system.traits?.value?.includes("invested") && !origin.invested)
+          || traits.includes("cantrip") !== (entry.innate.uses === 0)
+          || (source.system.level?.value ?? 1) > entry.innate.rank) {
+        review.push("Проверьте врождённое заклинание · " + entry.name);
+        continue;
+      }
+      entry.innate.origin = origin.source.name;
+    }
     if (entry.kind === "equipment") {
       source.system.quantity = entry.quantity;
       applyArmorRunes(entry, source, review);
@@ -564,8 +658,11 @@ function casting(plan, focus) {
 function placeFeat(actor, entry, legacy, review) {
   const system = entry.source.system;
   const group = entry.slot?.group ?? system.category;
-  if (!groups.includes(group) || (!entry.slot && !legacy)) return;
+  if ((!groups.includes(group) && group !== "archetype") || (!entry.slot && !legacy)) return;
   const slots = actor.feats?.get(group)?.slots;
+  if (group === "archetype" && actor.feats && !slots) {
+    review.push("В мире выключен Free Archetype · " + entry.name);
+  }
   let level = entry.slot?.level;
   if (legacy && slots) {
     // Older files only have feat names in acquisition order. Do not take a
@@ -716,12 +813,12 @@ async function populate(actor, plan, strict) {
   for (const entry of inventoryOrder(plan.matched)) {
     if (entry.nested) continue;
     try {
-      const repeat = entry.kind==="feat" && ["additional follower","additional companion","specialized companion","specialized beastmaster companion",
+      const repeat = entry.kind==="feat" && ["skill mastery","skill mastery rogue","skill mastery investigator","additional follower","additional companion","specialized companion","specialized beastmaster companion",
         "specialized spirit companion","specialized megafauna companion","specialized companion druid","specialized companion ranger"].includes(normalize(entry.name)) &&
         entry.source.system.maxTakable > actor.items.filter(i=>i.sourceId===entry.uuid).length;
-      if (!repeat && entry.kind !== "equipment" && actor.items.some(i => i.type === entry.source.type &&
+      if (!repeat && !entry.innate && entry.kind !== "equipment" && actor.items.some(i => i.type === entry.source.type &&
         ((entry.uuid && i.sourceId === entry.uuid) || normalize(i.name) === normalize(entry.source.name)))) {
-        if (!entry.granted && (entry.kind === "feat" || entry.kind === "spell")) review.push("Уже есть на листе · " + entry.name);
+        if (!entry.granted && !entry.from && (entry.kind === "feat" || entry.kind === "spell")) review.push("Уже есть на листе · " + entry.name);
         continue;
       }
       if (entry.kind === "feat") {
@@ -732,7 +829,22 @@ async function populate(actor, plan, strict) {
         const size = actor.system.traits?.naturalSize ?? actor.size;
         if (["tiny", "lg", "huge", "grg"].includes(size)) entry.source.system.size = size;
       }
-      if (entry.kind === "spell") {
+      if (entry.innate) {
+        const {item,tradition,rank,uses,origin} = entry.innate;
+        const key = item + ":" + tradition;
+        if (!castingIds.has(key)) {
+          const [group] = await actor.createEmbeddedDocuments("Item", [{
+            name:origin+" · Innate", type:"spellcastingEntry", system:{
+              ability:{value:"cha"}, tradition:{value:tradition}, prepared:{value:"innate"}
+            }
+          }]);
+          castingIds.set(key, group.id);
+        }
+        const autoRank = Math.ceil(plan.system.details.level.value/2);
+        entry.source.system.location = {value:castingIds.get(key),
+          ...(uses ? {heightenedLevel:rank, uses:{value:uses,max:uses}} :
+            rank !== autoRank ? {autoHeightenLevel:rank} : {})};
+      } else if (entry.kind === "spell") {
         const focus = !!entry.source.system.traits?.value?.includes("focus");
         if (!castingIds.has(focus)) {
           const [group] = await actor.createEmbeddedDocuments("Item", [casting(plan, focus)]);
