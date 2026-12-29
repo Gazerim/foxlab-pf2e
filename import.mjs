@@ -1,3 +1,5 @@
+import {baseName, extraEquipment, parseGear, prepareGear} from "./gear.mjs";
+
 export const ID = "foxlab-pf2e";
 const attributes = ["str", "dex", "con", "int", "wis", "cha"];
 const skills = new Set("acrobatics arcana athletics crafting deception diplomacy intimidation medicine nature occultism performance religion society stealth survival thievery".split(" "));
@@ -214,9 +216,11 @@ export function parse(raw) {
                        "basicTrickery", "captainSkill", "captainFeat", ...minds.map(([key]) => key)]) {
     if (raw.choices?.[field] != null) choices[field] = text(raw.choices[field]);
   }
-  for (const item of list(raw.equipment, 200)) {
+  for (const [i,item] of list(raw.equipment, 200).entries()) {
     const entry = {kind:"equipment", name:text(item?.name), quantity:integer(item.quantity, 1, 9999),
       equipped:item.equipped === true, invested:item.invested === true};
+    entry.slotNumber=i+1;
+    if (item.gear!==undefined) entry.gear=item.gear;
     const runes = item.armorRunes;
     if (runes != null) {
       check(entry.quantity === 1 && Array.isArray(runes.property));
@@ -227,6 +231,7 @@ export function parse(raw) {
     }
     entries.push(entry);
   }
+  parseGear(entries.filter(e=>e.slotNumber),raw.review);
   let balance = integer(raw.copper ?? 0, 0, Number.MAX_SAFE_INTEGER);
   for (const [coin, value] of [["Platinum",1000], ["Gold",100], ["Silver",10], ["Copper",1]]) {
     if (balance >= value) entries.push({kind:"equipment", name:coin + " Pieces", quantity:Math.floor(balance / value)});
@@ -424,6 +429,7 @@ export async function resolve(data, collection, languages = {}) {
       entries.push(...data.familiar.abilities.filter(a =>
         witchActions.has(normalize(a.name)) === (kind === "familiarAction")));
     }
+    if (kind === "equipment") entries.push(...extraEquipment(entries));
     if (kind === "attack" && data.choices.animalAttack) entries.push({name:"Animal Attack"});
     if (kind === "mind") {
       for (const [key, title] of minds) {
@@ -451,6 +457,12 @@ export async function resolve(data, collection, languages = {}) {
           byName.set(key, byName.get("scurry"));
           entry.requireTrait = "awakened-animal";
         }
+        if (kind==="equipment"&&!byName.has(key)) {
+          const fallback=normalize(baseName(entry.name));
+          const reordered=normalize(entry.name.replace(/^(Greater|Major|Lesser|Moderate|Minor|Supreme) (.+)$/,"$2 $1"));
+          const ids=byName.get(fallback)??byName.get(reordered);
+          if (ids) byName.set(key,ids);
+        }
         const found = byName.get(key);
         if (found?.size === 1) ids.add([...found][0]);
       }
@@ -476,23 +488,27 @@ export async function resolve(data, collection, languages = {}) {
     if (entry.kind === "equipment") {
       source.system.quantity = entry.quantity;
       applyArmorRunes(entry, source, review);
-      if (entry.equipped) {
-        const held = ["weapon","shield"].includes(doc.type) || source.system.usage?.value?.startsWith("held");
-        source.system.equipped = {...source.system.equipped, carryType:held?"held":"worn",
-          handsHeld:held?(source.system.usage?.value === "held-in-two-hands" ? 2 : 1):0, inSlot:true};
-      }
-      if (entry.invested) (source.system.equipped ??= {}).invested = true;
     }
     if (entry.kind === "class" && data.system.details.keyability && source.system.keyAbility) {
       source.system.keyAbility.selected = data.system.details.keyability.value;
     }
     matched.push({...entry, source, uuid:doc.uuid});
   }
+  const notes=new Set(matched.flatMap(e=>e.gear?.notes??[]));
+  const gearSummary=data.review.filter((_,i)=>notes.has(i));
+  for (const line of gearSummary) {
+    const pos=review.indexOf(line);
+    if (pos>=0) review.splice(pos,1);
+  }
+  prepareGear(matched,name=>{
+    const doc=lookup(sources.get("equipment"),name);
+    return doc&&physical.has(doc.type)?itemSource(doc):null;
+  },review);
   prepareSelections(data, matched, sources, review);
   if (learned.length) data.system.details.languages = {value:learned};
   const familiar = data.familiar && {...data.familiar,
     items:data.familiar.abilities.map(a => familiarItem(a, sources, review))};
-  return {...data, matched, review, familiar};
+  return {...data, matched, review, familiar, gearSummary};
 }
 
 function casting(plan, focus) {
@@ -646,6 +662,7 @@ async function populate(actor, plan, strict) {
   const review = [...plan.review], castingIds = new Map();
   // Let the system grant its own features before adding the next selection.
   for (const entry of plan.matched) {
+    if (entry.nested) continue;
     try {
       const repeat = entry.kind==="feat" && ["additional follower","additional companion","specialized companion","specialized beastmaster companion",
         "specialized spirit companion","specialized megafauna companion","specialized companion druid","specialized companion ranger"].includes(normalize(entry.name)) &&
@@ -672,7 +689,23 @@ async function populate(actor, plan, strict) {
         entry.source.system.location = {value:castingIds.get(focus)};
       }
       const added = entry.features?.length ? await createClass(actor, entry, review, strict)
-        : await actor.createEmbeddedDocuments("Item", [entry.source]);
+        : await actor.createEmbeddedDocuments("Item", [entry.source], entry.source._id?{keepId:true}:{});
+      if (entry.slotNumber&&entry.source._id&&added.length) {
+        const created=added.find(d=>d.id===entry.source._id);
+        if (!created) throw Error();
+        const expected=entry.source.system.runes, actual=created._source?.system?.runes??created.system.runes;
+        if (expected&&["weapon","shield"].includes(created.type)&&
+            (["potency","striking","reinforcing"].some(k=>expected[k]&&expected[k]!==actual?.[k])||
+             expected.property?.some?.(p=>!actual?.property?.includes(p)))) {
+          review.push("PF2e изменил руны · "+entry.name);
+        }
+        for (const part of entry.source.system.subitems??[]) {
+          if (!(created._source??created).system.subitems?.some(s=>s._id===part._id)) {
+            if (strict) throw Error();
+            review.push("Не закреплено · "+part.name);
+          }
+        }
+      }
       if (strict && !added.length) throw Error();
       if (!added.length) review.push("Пропущено · " + entry.name);
       if (entry.armorRunes && added[0]?.type === "armor") {
