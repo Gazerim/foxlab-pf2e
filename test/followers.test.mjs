@@ -44,7 +44,7 @@ function sandbox() {
     }
     async delete() { return world.actors.delete(this.id); }
     async update(changes) {
-      if (!this.writable || this.fail===changes.name) throw Error("cancel");
+      if (!this.writable || (this.fail && this.fail===changes.name)) throw Error("cancel");
       Object.assign(this.data,structuredClone(changes));
       return this;
     }
@@ -63,6 +63,71 @@ function setup() {
     importActors(p,rows,t,world,Actor,art,{languages:{common:"Common"},creatureTraits:{gnome:"Gnome"}});
   return {world,run};
 }
+
+const petPlan = (...names)=>resolve(parse({...base,followers:[npc],
+  familiar:{type:"Test",ability:"int",abilities:names.map(name=>({name}))}}),new Map());
+
+test("native familiar belongs to the selected master, including copies and repeated imports", async () => {
+  const {world,run} = setup();
+  const {actor} = await run(await petPlan("First","Second"));
+  const pet = world.actors.get("3");
+  assert.equal(pet.type,"familiar");
+  assert.deepEqual(pet.system.master,{id:actor.id,ability:"int"});
+  assert.equal(pet.system.details.creature.value,"Test");
+  assert.equal(pet.data.folder,actor.data.folder);
+  assert.deepEqual(pet.data.ownership,actor.data.ownership);
+  assert.equal(pet.data.prototypeToken.actorLink,true);
+  assert.deepEqual(pet.items.map(i=>i.name),["First","Second"]);
+  const copy = await run(await petPlan("New"));
+  assert.equal(world.actors.get("6").system.master.id,copy.actor.id);
+  pet.data.name = "Personal";
+  pet.data.img = "custom.png";
+  pet.data.effects.push({name:"local"});
+  pet.data.items.push({type:"action",name:"Manual"});
+  pet.data.items.push({type:"action",name:"Old",_stats:{compendiumSource:"Compendium.pf2e.familiar-abilities.Item.old"}});
+  world.user.create = false;
+  for (let i=0;i<2;i++) await run(await petPlan("Other"),target(actor));
+  assert.equal(world.actors.size,6);
+  assert.equal(pet.name,"Personal");
+  assert.equal(pet.data.img,"custom.png");
+  assert.equal(pet.effects.size,1);
+  assert.deepEqual(pet.items.map(i=>i.name),["Manual","Other"]);
+  await run(await plan(),target(actor));
+  assert.equal(world.actors.get(pet.id),pet);
+  assert.equal(world.actors.get("6").items[0].name,"New");
+});
+
+test("ambiguous or stale native familiar, permission changes and rollback", async () => {
+  const {world,run} = setup();
+  const {actor} = await run(await plan(npc));
+  const p = await petPlan("Changed"), t=target(actor);
+  world.user.create = false;
+  await assert.rejects(run(p,t),/создать/);
+  world.user.create = true;
+  const pet = await actor.constructor.create({type:"familiar",name:"Existing",system:{master:{id:actor.id}}});
+  const before = target(pet).snapshot;
+  const rows = previewRoster(p,t,world);
+  pet.writable = false;
+  await assert.rejects(run(p,t,{},rows),/изменить/);
+  pet.writable = true;
+  pet.system.master.id="other";
+  await assert.rejects(run(p,t,{},rows),/изменился/);
+  pet.system.master.id=actor.id;
+  pet.failItems=true;
+  await assert.rejects(run(p,t),/items/);
+  assert.equal(target(pet).snapshot,before);
+  assert.equal(target(actor).snapshot,t.snapshot);
+  pet.failItems=false;
+  p.name=actor.fail="Blocked";
+  await assert.rejects(run(p,t),/cancel/);
+  assert.equal(target(pet).snapshot,before);
+  await actor.constructor.create(pet.toObject());
+  assert.throws(()=>previewRoster(p,t,world),/несколько/);
+  const fresh = setup();
+  fresh.world.fail=p.familiar.name;
+  await assert.rejects(fresh.run(p),/cancel/);
+  assert.equal(fresh.world.actors.size,0);
+});
 
 test("old packets, unsafe NPC input and slot collisions", async () => {
   assert.deepEqual(parse(base).followers,[]);

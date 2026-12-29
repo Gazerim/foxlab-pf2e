@@ -21,6 +21,46 @@ function pack(...rows) {
     }
   };
 }
+test("familiar uses only installed actions, validated choices and inert fallback text", async () => {
+  const choose = (flag,...values)=>({key:"ChoiceSet",flag,choices:values.map(value=>({value}))});
+  const abilities = [
+    {name:"Skilled",choices:["Arcana"]}, {name:"Skilled",choices:["Medicine"]},
+    {name:"Resistance",choices:["Cold","Fire"]}, {name:"Speech",choices:["Common"]},
+    {name:"Shed Spirit"}, {name:"Unknown",description:"<img> @UUID[unsafe] [[1d20]]",rules:[{key:"bad"}]},
+    {name:"Ambiguous"}, {name:"Skilled",choices:["Sailing Lore"]}, {name:"Wrong type"}
+  ];
+  const data = parse({...raw,review:["Фамильяр · old","keep"],familiar:{
+    type:"Example",ability:"int",abilities,master:{id:"untrusted"},items:[{type:"script"}]
+  }});
+  const packs = new Map([
+    ["pf2e.familiar-abilities",pack(
+      ["action","Обученность",{slug:"skilled",rules:[choose("skill","arcana","medicine")]}],
+      ["action","Resistance",{rules:[choose("resistanceOne","cold"),choose("resistanceTwo","fire")]}],
+      ["action","Speech"],["action","Ambiguous"],["action","Ambiguous"],["feat","Wrong type"])],
+    ["pf2e.actionspf2e",pack(["action","Shed Spirit"],["action","Unknown"])]
+  ]);
+  const {familiar,review} = await resolve(data,packs);
+  assert.equal(familiar.master,undefined);
+  assert.equal(familiar.items.length,abilities.length);
+  const [a,b,r,s,w,u] = familiar.items;
+  assert.equal(a.system.rules[0].selection,"arcana");
+  assert.equal(b.system.rules[0].selection,"medicine");
+  assert.deepEqual(r.system.rules.map(c=>c.selection),["cold","fire"]);
+  assert.equal(s.name,"Speech (Common)");
+  assert.equal(w._stats.compendiumSource,"Compendium.Shed Spirit");
+  assert.ok(!/[<>@\[\]]/.test(u.system.description.value.slice(3,-4)));
+  assert.ok(familiar.items.slice(5).every(i=>i.type==="action"&&!i.system.rules.length&&!i._stats));
+  assert.equal(review.filter(line=>line.endsWith("без автоматизации.")).length,4);
+  assert.ok(review.includes("keep")&&!review.includes("Фамильяр · old"));
+  const legacy = parse({...raw,review:["Фамильяр · Tough"]});
+  assert.equal(legacy.familiar,null);
+  assert.ok((await resolve(legacy,new Map())).review.includes("Фамильяр · Tough"));
+  for (const bad of [{type:""}, {ability:"hack"}, {abilities:[]}, {abilities:Array(41).fill({name:"Test"})},
+                     {abilities:[{name:"<>" }]},{abilities:[{name:"X",choices:[{}]}]}]) {
+    assert.throws(()=>parse({...raw,familiar:{type:"Test",abilities,...bad}}));
+  }
+});
+
 const collection = new Map([
   ["pf2e.ancestries", pack(["ancestry","Human"])],
   ["pf2e.classes", pack(["class","Маг", {slug:"wizard",keyAbility:{}}])],
