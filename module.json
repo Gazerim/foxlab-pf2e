@@ -2,7 +2,7 @@
   "id": "foxlab-pf2e",
   "title": "foxLab · Pathfinder 2e",
   "description": "Импорт персонажей, портретов и токенов foxLab в мир PF2e.",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "compatibility": {"minimum": "13", "verified": "14", "maximum": "14"},
   "relationships": {
     "systems": [{"id": "pf2e", "type": "system", "compatibility": {"minimum": "7", "maximum": "8.999.999"}}]
@@ -12,5 +12,5 @@
   "styles": ["module.css"],
   "url": "https://github.com/Gazerim/foxlab-pf2e",
   "manifest": "https://github.com/Gazerim/foxlab-pf2e/releases/latest/download/module.json",
-  "download": "https://github.com/Gazerim/foxlab-pf2e/releases/download/v1.4.0/foxlab-pf2e.zip"
+  "download": "https://github.com/Gazerim/foxlab-pf2e/releases/download/v1.5.0/foxlab-pf2e.zip"
 }

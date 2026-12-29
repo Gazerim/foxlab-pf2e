@@ -131,7 +131,7 @@ function details(box, title, rows, open = false) {
 }
 
 function backupLink(target) {
-  const link = node("a", "Скачать прежний лист (.json)" + (target.actor.type==="npc"?" · "+target.actor.name:""));
+  const link = node("a", "Скачать прежний лист (.json)" + (target.actor.type!=="character"?" · "+target.actor.name:""));
   link.download = "actor-" + target.actor.id + "-before-foxlab.json";
   link.href = URL.createObjectURL(new Blob([target.snapshot], {type:"application/json"}));
   link.className = "foxlab-backup";
@@ -154,7 +154,7 @@ async function preview(raw, target = null) {
     const plan = await resolve(data, game.packs, CONFIG.PF2E?.languages);
     const roster = previewRoster(plan,target,game);
     checkRoster(roster,target,game,actorClass());
-    if (roster.length) plan.review = plan.review.filter(s=>!s.startsWith("Captain · Follower "));
+    if (plan.followers.length) plan.review = plan.review.filter(s=>!s.startsWith("Captain · Follower "));
     const blocker = target && replacementBlocker(plan);
     const box = dialog(target ? "Обновление актёра из foxLab" : "Импорт из foxLab");
     if (target) {
@@ -181,9 +181,20 @@ async function preview(raw, target = null) {
     box.append(hero);
     const duplicate = !target && Array.from(game.actors.values()).find(a => a.getFlag(ID, "character") === plan.id);
     if (duplicate) box.append(node("p", "В мире уже есть «" + duplicate.name + "». Будет создана отдельная копия."));
-    if (roster.length) {
-      box.append(node("strong","Последователи · "+roster.length));
-      for (const row of roster) {
+    const familiar = roster.find(row=>row.familiar);
+    if (familiar) {
+      const {f, actor} = familiar;
+      box.append(node("strong",actor?"Обновить фамильяра «"+actor.name+"»":"Создать фамильяра «"+f.name+"»"),
+        node("p",f.type+" · Хозяин — "+plan.name+(f.ability?" · "+f.ability.toUpperCase():"")));
+      details(box,"Способности фамильяра",f.abilities.map(a=>[a.name,...a.choices].join(" · ")),true);
+      if (actor) {
+        box.append(node("p","Будут заменены способности из компендиума фамильяров и ранее добавленные модулем. Имя, изображения, остальные предметы и эффекты сохранятся."));
+        attachBackup(box,familiar,box);
+      }
+    }
+    if (plan.followers.length) {
+      box.append(node("strong","Последователи · "+plan.followers.length));
+      for (const row of roster.filter(row=>!row.familiar)) {
         const {f,actor} = row;
         const card = node("div");
         card.className = "foxlab-hero";
@@ -253,7 +264,8 @@ async function preview(raw, target = null) {
     } else if (portraits.length) plan.review.push("Изображения пропущены.");
     const {actor, review} = await importActors(plan,roster,target,game,actorClass(),art,CONFIG.PF2E);
     ui.notifications.info((target ? "foxLab · Актёр обновлён." : "foxLab · Актёр создан.")+
-      (roster.length?" Последователей · "+roster.length:""));
+      (familiar?(familiar.actor?" Фамильяр обновлён.":" Фамильяр создан."):"")+
+      (plan.followers.length?" Последователей · "+plan.followers.length:""));
     actor.sheet.render({force:true});
     if (review.length) {
       const report = dialog("Проверьте лист");

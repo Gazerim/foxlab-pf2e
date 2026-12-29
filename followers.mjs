@@ -5,16 +5,23 @@ import {abilities, equipShield, getShield} from "./abilities.mjs";
 // which NPCs those slots refer to. Copies of a captain start with a new roster.
 function linked(world, captain, slot) {
   if (!captain) return [];
+  if (slot === undefined) {
+    return Array.from(world.actors.values()).filter(a=>a.type==="familiar" && !a.pack && !a.isToken &&
+      a.system.master?.id===captain.id);
+  }
   return Array.from(world.actors.values()).filter(a=>a.type==="npc" && !a.pack && !a.isToken &&
     a.getFlag(ID,"captain")===captain.id && a.getFlag(ID,"slot")===slot);
 }
 
 export function previewRoster(plan, target, world) {
-  return plan.followers.map(f=>{
+  const rows = [...plan.followers];
+  if (plan.familiar) rows.push(plan.familiar);
+  return rows.map(f=>{
     const matches = linked(world,target?.actor,f.slot);
+    if (matches.length>1 && f===plan.familiar) throw Error("С персонажем связано несколько фамильяров. Проверьте связи с хозяином.");
     if (matches.length>1) throw Error("Несколько актёров связаны с последователем №"+f.slot+". Проверьте копии.");
     const actor = matches[0];
-    return {f,actor,snapshot:actor ? JSON.stringify(actor.toObject()) : null};
+    return {f,actor,familiar:f===plan.familiar,snapshot:actor ? JSON.stringify(actor.toObject()) : null};
   });
 }
 
@@ -22,7 +29,7 @@ function checkRow(row, captain, world, ActorClass) {
   const matches = linked(world,captain,row.f.slot);
   if (matches.length !== Number(!!row.actor) || matches[0] !== row.actor ||
       (row.actor && JSON.stringify(row.actor.toObject()) !== row.snapshot)) {
-    throw Error("Состав или лист последователя изменился. Начните импорт заново.");
+    throw Error((row.familiar?"Фамильяр или его хозяин изменился.":"Состав или лист последователя изменился.")+" Начните импорт заново.");
   }
   if (row.actor ? !row.actor.canUserModify(world.user,"update") : !ActorClass.canUserCreate(world.user)) {
     throw Error("Нет права "+(row.actor?"изменить":"создать")+" актёра для «"+row.f.name+"».");
@@ -128,6 +135,37 @@ function content({name,system,img,flags,prototypeToken,items,effects}) {
 }
 const full = ()=>({recursive:false,diff:false});
 
+function familiarData(f, owner, plan) {
+  const level = plan.system.details.level.value;
+  const hp = level * (f.abilities.some(a=>a.name==="Tough") ? 7 : 5);
+  const items = structuredClone(f.items);
+  for (const item of items) (item.flags ??= {})[ID] = {familiarAbility:true};
+  return {type:"familiar", name:f.name, items,
+    system:{master:{id:owner.id,ability:f.ability},details:{creature:{value:f.type}},
+      attributes:{hp:{value:hp}}},
+    prototypeToken:{name:f.name,actorLink:true}, flags:{[ID]:{revision:plan.revision}}};
+}
+
+function isAbility(item) {
+  return item.type==="action" && (item.flags?.[ID]?.familiarAbility === true ||
+    item._stats?.compendiumSource?.startsWith("Compendium.pf2e.familiar-abilities."));
+}
+
+async function updateFamiliar(row, source, world) {
+  const prior = JSON.parse(row.snapshot);
+  const keep = prior.items.filter(item=>!isAbility(item));
+  // Keep the familiar's personal name, artwork, current HP, effects and unrelated items.
+  const changes = {
+    system:{...prior.system, master:source.system.master, details:{...prior.system.details,...source.system.details}},
+    flags:{...prior.flags,[ID]:source.flags[ID]}, items:keep
+  };
+  if (!await row.actor.update(changes, full()) || row.actor.items.size!==keep.length ||
+      row.actor.system.master.id!==source.system.master.id) {
+    throw Error("Не удалось обновить фамильяра.");
+  }
+  await addItems(row, source, world);
+}
+
 async function updateNpc(row, source, world) {
   const prior = JSON.parse(row.snapshot);
   const fresh = new row.actor.constructor({...source,items:[]}).toObject();
@@ -143,6 +181,10 @@ async function updateNpc(row, source, world) {
   if (!await row.actor.update(changes, full()) || row.actor.items.size || row.actor.effects.size) {
     throw Error("Не удалось заменить лист "+source.name+".");
   }
+  await addItems(row, source, world);
+}
+
+async function addItems(row, source, world) {
   if (source.items.length) {
     if (!row.actor.canUserModify(world.user,"update")) throw Error("Изменились права на запись.");
     const added = await row.actor.createEmbeddedDocuments("Item",source.items);
@@ -173,7 +215,7 @@ async function undo(rows, world, error) {
 }
 
 export async function importActors(plan, roster, target, world, ActorClass, art, config={}) {
-  const shield = roster.some(row=>row.f.type==="Shieldbearer") ? await getShield(world) : null;
+  const shield = roster.some(row=>!row.familiar && row.f.type==="Shieldbearer") ? await getShield(world) : null;
   checkRoster(roster,target,world,ActorClass);
   if (target && replacementBlocker(plan)) throw Error(replacementBlocker(plan));
   if (!target && !ActorClass.canUserCreate(world.user)) throw Error("Нет права создавать актёров.");
@@ -188,14 +230,26 @@ export async function importActors(plan, roster, target, world, ActorClass, art,
     for (const row of roster) {
       if (target) checkTarget(target,world);
       checkRow(row,captain,world,ActorClass);
-      const source = npcData(row.f,captain,plan.revision,art.followers?.[row.f.slot] ?? {},config,review,shield);
+      const source = row.familiar ? familiarData(row.f,captain,plan) :
+        npcData(row.f,captain,plan.revision,art.followers?.[row.f.slot] ?? {},config,review,shield);
       if (row.actor) {
-        try { await updateNpc(row,source,world); }
+        try {
+          if (row.familiar) await updateFamiliar(row,source,world);
+          else await updateNpc(row,source,world);
+        }
         finally { changes.push({...row,written:JSON.stringify(row.actor.toObject())}); }
       } else {
-        const actor = await ActorClass.create({...source,folder:owner.folder,ownership:owner.ownership},{renderSheet:false});
+        const actor = await ActorClass.create({...source,items:row.familiar ? [] : source.items,
+          folder:owner.folder,ownership:owner.ownership},{renderSheet:false});
         if (!actor) throw Error("Foundry отменил создание "+row.f.name+".");
-        changes.push({actor,written:JSON.stringify(actor.toObject())});
+        const change = {actor};
+        changes.push(change);
+        try {
+          if (row.familiar) {
+            if (actor.system.master.id!==captain.id) throw Error("Не удалось привязать фамильяра к хозяину.");
+            await addItems(change,source,world);
+          }
+        } finally { change.written=JSON.stringify(actor.toObject()); }
         if (actor.items.size < source.items.length) throw Error("Не все предметы и способности добавлены · "+row.f.name);
       }
     }

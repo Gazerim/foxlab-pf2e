@@ -4,7 +4,8 @@ const skills = new Set("acrobatics arcana athletics crafting deception diplomacy
 const packs = {
   ancestry: "ancestries", heritage: "heritages", background: "backgrounds", class: "classes",
   feat: "feats-srd", spell: "spells-srd", equipment: "equipment-srd",
-  mind: "classfeatures", attack: "ancestryfeatures"
+  mind: "classfeatures", attack: "ancestryfeatures",
+  familiar: "familiar-abilities", familiarAction: "actionspf2e"
 };
 const minds = [["subconsciousMind", "Subconscious Mind"], ["consciousMind", "Conscious Mind"]];
 const groups = ["ancestry", "class", "skill", "general"];
@@ -53,6 +54,24 @@ function plain(value, limit = 160) {
   const result = text(value, limit).replace(/[<>&@\[\]{}\x00-\x1f]/g,"").trim();
   check(result);
   return result;
+}
+
+const witchActions = new Set(["shed spirit","stitching strike","patrons claim","patrons presence"]);
+
+function parseFamiliar(raw, hero) {
+  if (raw === undefined) return null;
+  check(raw && typeof raw === "object" && !Array.isArray(raw));
+  const type = plain(raw.type, 100);
+  check(raw.ability == null || attributes.includes(raw.ability));
+  const abilities = list(raw.abilities, 40).map(entry => {
+    const name = plain(entry?.name);
+    const choices = list(entry.choices ?? [], 100).map(v => plain(v));
+    const description = entry.description ? plain(entry.description, 2400) : "";
+    return {name, choices, description};
+  });
+  check(abilities.length > 0);
+  const label = type === "Standard Familiar" ? "Фамильяр" : type;
+  return {name:label + " · " + hero, type, ability:raw.ability ?? null, abilities};
 }
 
 function follower(raw, level) {
@@ -171,7 +190,7 @@ export function parse(raw) {
   const languages = list(raw.languages ?? [], 100).map(v => text(v));
   const slots = list(raw.slots ?? [], 11).map(v => integer(v, 0, 99));
   return {id:raw.id, name, revision:integer(raw.revision, 1, 2**31), system, entries, review, languages, slots, choices,
-    legacySlots:raw.featSlots === undefined, followers,
+    legacySlots:raw.featSlots === undefined, followers, familiar:parseFamiliar(raw.familiar, name),
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
 
@@ -298,8 +317,41 @@ function prepareSelections(data, matched, sources, review) {
   }
 }
 
+const familiarChoices = new Map([
+  ["skilled", ["skill"]], ["damage avoidance", ["save"]], ["elemental", ["element"]],
+  ["fast movement", ["speed"]], ["resistance", ["resistanceOne","resistanceTwo"]]
+]);
+
+function familiarItem(entry, sources, review) {
+  const {name, choices, description} = entry;
+  const key = normalize(name);
+  const index = sources.get(witchActions.has(key) ? "familiarAction" : "familiar");
+  const doc = lookup(index, name);
+  const source = doc?.type === "action" ? itemSource(doc) : null;
+  const flags = familiarChoices.get(key);
+  const label = choices.length ? name+" ("+choices.join(", ")+")" : name;
+  // Only select values actually offered by this version of the installed pack.
+  const ready = source && (!flags || flags.every((flag, i) => {
+    const value = normalize(choices[i])?.replaceAll(" ", "-");
+    const rule = source.system.rules?.find(r => r.key==="ChoiceSet" && r.flag===flag);
+    return value && Array.isArray(rule?.choices) && rule.choices.some(c=>c.value===value) &&
+      select(source,flag,value);
+  }));
+  if (ready) {
+    if (!flags && choices.length) source.name += " ("+choices.join(", ")+")";
+    return source;
+  }
+  const why = source ? "не удалось применить выбор" :
+    index?.byName.get(key)?.size > 1 ? "несколько совпадений" : "нет в компендиуме";
+  review.push("Фамильяр · "+label+" · "+why+". Добавлено без автоматизации.");
+  // Plain text only. Never copy a document, UUID, rule, or HTML from the packet.
+  return {type:"action",name:label,system:{actionType:{value:"passive"},actions:{value:null},
+    description:{value:description ? "<p>"+description+"</p>" : ""},rules:[]}};
+}
+
 export async function resolve(data, collection, languages = {}) {
-  const sources = new Map(), review = [...data.review], matched = [];
+  const sources = new Map(), matched = [];
+  const review = data.review.filter(line=>!data.familiar || !line.startsWith("Фамильяр · "));
   const known = new Set(Object.keys(languages));
   const learned = [];
   for (const name of data.languages) {
@@ -310,6 +362,10 @@ export async function resolve(data, collection, languages = {}) {
   // One index and one batch per relevant pack, even for large spellbooks.
   await Promise.all(Object.entries(packs).map(async ([kind, name]) => {
     const entries = data.entries.filter(e => e.kind === kind);
+    if (data.familiar && (kind === "familiar" || kind === "familiarAction")) {
+      entries.push(...data.familiar.abilities.filter(a =>
+        witchActions.has(normalize(a.name)) === (kind === "familiarAction")));
+    }
     if (kind === "attack" && data.choices.animalAttack) entries.push({name:"Animal Attack"});
     if (kind === "mind") {
       for (const [key, title] of minds) {
@@ -376,7 +432,9 @@ export async function resolve(data, collection, languages = {}) {
   }
   prepareSelections(data, matched, sources, review);
   if (learned.length) data.system.details.languages = {value:learned};
-  return {...data, matched, review};
+  const familiar = data.familiar && {...data.familiar,
+    items:data.familiar.abilities.map(a => familiarItem(a, sources, review))};
+  return {...data, matched, review, familiar};
 }
 
 function casting(plan, focus) {
