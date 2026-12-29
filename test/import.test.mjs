@@ -11,6 +11,19 @@ const raw = {
   slots:[5,3,3], review:[], copper:200
 };
 
+test("old packets omit animals and invalid NPC data is rejected",()=>{
+  assert.deepEqual(parse(raw).animals,[]);
+  const a={slot:1,type:"Test",tier:"Young",size:"Small",hp:10,ac:14,attributes:[2,2,1,-4,1,1],
+    saves:{Fortitude:4,Reflex:5,Will:4},perception:4,speed:30,skills:{},traits:[],strikes:[],actions:[]};
+  const parseAnimal = data=>parse({...raw,animals:[{...a,...data}]});
+  assert.equal(parseAnimal({flags:{},uuid:"invalid"}).animals[0].flags,undefined);
+  assert.throws(()=>parse({...raw,animals:[a,a]}));
+  assert.throws(()=>parseAnimal({slot:5}));
+  assert.throws(()=>parseAnimal({art:{token:"external"}}));
+  assert.throws(()=>parseAnimal({strikes:[{damage:"1d6+@actor"}]}));
+  assert.throws(()=>parseAnimal({actions:[{name:"action",cost:5,description:"test"}]}));
+});
+
 function pack(...rows) {
   const sources = rows.map(([type,name,system = {}], i) => ({_id:String(i), name, type, system}));
   return {

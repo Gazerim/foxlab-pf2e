@@ -76,16 +76,14 @@ function parseFamiliar(raw, hero) {
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
 
-function follower(raw, level) {
-  check(followerTypes.includes(raw?.type) && tiers.includes(raw.tier) && sizes.has(raw.size));
+function npcStats(raw, level) {
   const slot = integer(raw.slot, 1, 4);
-  const name = text(raw.name,160).replace(/[<>\x00-\x1f]/g,"").trim() || raw.type+" "+slot;
   const hp = integer(raw.hp, 1, 500);
   const mods = list(raw.attributes, 6);
   check(mods.length === 6);
   const system = {
     details:{level:{value:level}},
-    traits:{size:{value:sizes.get(raw.size)}, value:["minion"]},
+    traits:{size:{value:raw.size==="Huge"?"huge":sizes.get(raw.size)}, value:["minion"]},
     abilities:Object.fromEntries(attributes.map((k,i)=>[k,{mod:integer(mods[i],-5,10)}])),
     attributes:{hp:{max:hp,value:hp}, ac:{value:integer(raw.ac, 1, 60)},
       speed:{value:integer(raw.speed, 0, 120), otherSpeeds:[]}},
@@ -110,6 +108,48 @@ function follower(raw, level) {
       lore.push({name:skill, type:"lore", system:{mod:{value:mod}}});
     }
   }
+  return {slot,system,lore,traits:list(raw.traits,16).map(v=>plain(v)),
+    portrait:image(raw.art?.portrait,false),token:image(raw.art?.token,true)};
+}
+
+function animal(raw, level, hero) {
+  check(sizes.has(raw?.size) || raw?.size==="Huge");
+  const stats = npcStats(raw,level);
+  const {system,slot} = stats;
+  const type = plain(raw.type), tier = plain(raw.tier,300);
+  const personalName = raw.name === undefined ? null : text(raw.name,160).replace(/[<>\x00-\x1f]/g,"").trim() || null;
+  const name = personalName ?? type+" "+slot+" · "+hero;
+  for (const movement of ["swim","fly","climb","burrow"]) {
+    if (raw.speeds?.[movement] && !system.attributes.speed.otherSpeeds.some(s=>s.type===movement)) {
+      system.attributes.speed.otherSpeeds.push({type:movement,value:integer(raw.speeds[movement],1,120)});
+    }
+  }
+  const senses = raw.senses ? plain(raw.senses,500) : "";
+  if (/darkvision/i.test(senses)) system.perception.senses.push({type:"darkvision"});
+  else if (/low-light vision/i.test(senses)) system.perception.senses.push({type:"low-light-vision"});
+  if (/\bscent\b/i.test(senses)) {
+    const range = Number(senses.match(/scent[^0-9]{0,40}(\d+) feet/i)?.[1]);
+    if (range>0 && range<=120) system.perception.senses.push({type:"scent",acuity:"imprecise",range});
+  }
+  const strikes = list(raw.strikes,6).map(s=>{
+    check(typeof s?.damage==="string" && /^[1-3]d(?:4|6|8|10|12)(?:[+-]\d{1,2})?$/.test(s.damage));
+    check(["slashing","piercing","bludgeoning",...energy].includes(s.damageType));
+    const traits = list(s.traits,12).map(v=>plain(v));
+    check(traits.every(t=>["agile","finesse","magical","shove","reach-10","reach-15","nonlethal","holy","unholy"].includes(t)));
+    return {name:plain(s.name),attack:integer(s.attack,-5,50),damage:s.damage,damageType:s.damageType,traits,
+      extra:s.extra ? plain(s.extra,200) : ""};
+  });
+  const actions = list(raw.actions,32).map(a=>{
+    check([0,1,2,3,"reaction","free"].includes(a?.cost));
+    return {name:plain(a.name),cost:a.cost,description:plain(a.description,4096)};
+  });
+  return {...stats,animal:true,name,personalName,type,tier,senses,strikes,actions,active:raw.active===true};
+}
+
+function follower(raw, level) {
+  check(followerTypes.includes(raw?.type) && tiers.includes(raw.tier) && sizes.has(raw.size));
+  const stats = npcStats(raw,level);
+  const name = text(raw.name,160).replace(/[<>\x00-\x1f]/g,"").trim() || raw.type+" "+stats.slot;
   const strikes = list(raw.strikes,2).map(s=>{
     check(typeof s?.damage==="string" && /^[1-3]d(?:4|6|8|10)(?:\+\d{1,2})?$/.test(s.damage));
     return {name:plain(s.name), attack:integer(s.attack,-5,50), damage:s.damage};
@@ -119,9 +159,8 @@ function follower(raw, level) {
   const abilities = list(raw.abilities,24).filter(Boolean).map(v=>plain(v,320));
   const ancestry = plain(raw.ancestry);
   const languages = list(raw.languages,20).map(v=>plain(v));
-  const traits = list(raw.traits,16).map(v=>plain(v));
-  return {slot,name,type:raw.type,tier:raw.tier,ancestry,active:raw.active===true,system,lore,strikes,
-    abilities,damage,languages,traits,portrait:image(raw.art?.portrait,false),token:image(raw.art?.token,true)};
+  return {...stats,name,type:raw.type,tier:raw.tier,ancestry,active:raw.active===true,strikes,
+    abilities,damage,languages};
 }
 
 // Never spread incoming data into a Foundry document. Only installed PF2e
@@ -139,6 +178,8 @@ export function parse(raw) {
     else review.push(label + " · нет выбора");
   }
   const level = integer(raw.level, 1, 20);
+  const animals = list(raw.animals ?? [],4).map(f=>animal(f,level,name));
+  check(new Set(animals.map(f=>f.slot)).size===animals.length && animals.filter(f=>f.active).length<=2);
   const followers = list(raw.followers ?? [],4).map(f=>follower(f,level));
   check(new Set(followers.map(f=>f.slot)).size === followers.length && followers.filter(f=>f.active).length<=1);
   const feats = list(raw.feats);
@@ -192,7 +233,7 @@ export function parse(raw) {
   const languages = list(raw.languages ?? [], 100).map(v => text(v));
   const slots = list(raw.slots ?? [], 11).map(v => integer(v, 0, 99));
   return {id:raw.id, name, revision:integer(raw.revision, 1, 2**31), system, entries, review, languages, slots, choices,
-    legacySlots:raw.featSlots === undefined, followers, familiar:parseFamiliar(raw.familiar, name),
+    legacySlots:raw.featSlots === undefined, followers, animals, familiar:parseFamiliar(raw.familiar, name),
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
 
@@ -591,7 +632,8 @@ async function populate(actor, plan, strict) {
   // Let the system grant its own features before adding the next selection.
   for (const entry of plan.matched) {
     try {
-      const repeat = entry.kind==="feat" && normalize(entry.name)==="additional follower" &&
+      const repeat = entry.kind==="feat" && ["additional follower","additional companion","specialized companion","specialized beastmaster companion",
+        "specialized spirit companion","specialized megafauna companion","specialized companion druid","specialized companion ranger"].includes(normalize(entry.name)) &&
         entry.source.system.maxTakable > actor.items.filter(i=>i.sourceId===entry.uuid).length;
       if (!repeat && entry.kind !== "equipment" && actor.items.some(i => i.type === entry.source.type &&
         ((entry.uuid && i.sourceId === entry.uuid) || normalize(i.name) === normalize(entry.source.name)))) {
