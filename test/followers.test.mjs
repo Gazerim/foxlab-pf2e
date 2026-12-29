@@ -25,6 +25,46 @@ const animal = {slot:1,type:"Test Beast",tier:"Mature",size:"Huge",attributes:[3
   actions:[{name:"Support",cost:1,description:"Synthetic benefit",rules:[{}]}]};
 const animalPlan = (...animals)=>resolve(parse({...base,animals,followers:[npc]}),new Map());
 
+test("eidolon is separate from construct, never a minion and updates only on the chosen master",async ()=>{
+  const {world,run} = setup();
+  const hit = {...animal.strikes[0],traits:["deadly-d8","finesse"],fire:true,damage:"4d6+10"};
+  const eidolon = {...animal,type:"Test Eidolon",traits:["Minion"],languages:["Common"],name:"Ash",
+    strikes:[hit,animal.strikes[0]],resistances:[{type:"fire",value:5}],actions:[{name:"Test",cost:"reaction",description:"Test"}]};
+  const construct = {...animal,type:"Construct Companion",name:"Ash",tier:"Prototype",size:"Medium"};
+  const data = async patch=>resolve(parse({...base,construct,eidolon:{...eidolon,...patch}}),new Map());
+  const p = await data({});
+  const {actor} = await run(p,null,{eidolon:{portrait:"a.jpg",token:"t.png"}});
+  const first = world.actors.get("3");
+  assert.equal(first.getFlag(ID,"eidolonMaster"),actor.id);
+  assert.equal(first.getFlag(ID,"constructMaster"),undefined);
+  assert.deepEqual(first.system.traits.value,["eidolon"]);
+  assert.equal(first.items[0].system.damageRolls.fire.damage,"1");
+  assert.equal(first.items[2].system.actionType.value,"reaction");
+  assert.equal(first.system.attributes.resistances[0].value,5);
+  first.data.items.push({name:"local"});
+  await run(p);
+  world.user.create=false;
+  await run(await data({hp:95,name:"New"}),target(actor));
+  await run(await plan(),target(actor));
+  assert.equal(first.items.length,4);
+  assert.equal(first.items[0].name,"local");
+  assert.equal(first.system.attributes.hp.max,95);
+  assert.equal(first.name,"New");
+  assert.equal(first.data.img,"a.jpg");
+  assert.equal(first.data.prototypeToken.texture.src,"t.png");
+  assert.equal(world.actors.size,6);
+  assert.equal(world.actors.get("2").name,"Ash");
+  first.writable=false;
+  await assert.rejects(run(p,target(actor)),/Нет права/);
+  first.writable=true;
+  const before=first.toObject();
+  first.failItems=true;
+  await assert.rejects(run(p,target(actor)),/items/);
+  assert.deepEqual(first.toObject(),before);
+  world.actors.get("6").data.flags[ID].eidolonMaster=actor.id;
+  assert.throws(()=>previewRoster(p,target(actor),world),/Несколько NPC/);
+});
+
 test("construct is linked by master, refreshes its own items and ignores old packets", async ()=>{
   const {world,run} = setup();
   const construct = {...animal,slot:99,type:"Construct Companion",tier:"Advanced",size:"Medium",

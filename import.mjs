@@ -78,8 +78,8 @@ function parseFamiliar(raw, hero) {
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
 
-function npcStats(raw, level, slot = integer(raw.slot, 1, 4)) {
-  const hp = integer(raw.hp, 1, 500);
+function npcStats(raw, level, slot = integer(raw.slot, 1, 4), eidolon=false) {
+  const hp = integer(raw.hp, 1, eidolon ? 1000 : 500);
   const mods = list(raw.attributes, 6);
   check(mods.length === 6);
   const system = {
@@ -99,7 +99,7 @@ function npcStats(raw, level, slot = integer(raw.slot, 1, 4)) {
     system.saves[key.toLowerCase()] = {value:integer(raw.saves?.[key], -5, 50)};
   }
   const lore = [];
-  check(raw.skills && Object.keys(raw.skills).length<=20);
+  check(raw.skills && Object.keys(raw.skills).length<=(eidolon ? 80 : 20));
   for (const [skill, mod] of Object.entries(raw.skills)) {
     const key = skill.toLowerCase();
     integer(mod,-5,50);
@@ -113,16 +113,32 @@ function npcStats(raw, level, slot = integer(raw.slot, 1, 4)) {
     portrait:image(raw.art?.portrait,false),token:image(raw.art?.token,true)};
 }
 
-function companion(raw, level, hero, construct=false) {
+function companion(raw, level, hero, companionKind="animal") {
+  const construct = companionKind==="construct", eidolon = companionKind==="eidolon";
   if (construct) {
     check(raw?.type==="Construct Companion" && ["Small","Medium","Large"].includes(raw.size));
     check(["Prototype","Advanced","Incredible","Paragon"].includes(raw.tier));
   } else check(sizes.has(raw?.size) || raw?.size==="Huge");
-  const stats = npcStats(raw,level,construct ? 1 : undefined);
+  const stats = npcStats(raw,level,construct || eidolon ? 1 : undefined,eidolon);
   const {system,slot} = stats;
   const type = plain(raw.type), tier = plain(raw.tier,300);
   const personalName = raw.name === undefined ? null : text(raw.name,160).replace(/[<>\x00-\x1f]/g,"").trim() || null;
-  const name = personalName ?? type+(construct?"":" "+slot)+" · "+hero;
+  const name = personalName ?? type+(construct || eidolon?"":" "+slot)+" · "+hero;
+  if (eidolon) {
+    check(type.endsWith(" Eidolon") && ["Small","Medium","Large","Huge"].includes(raw.size));
+    system.traits.value = ["eidolon"];
+    stats.traits = stats.traits.filter(t=>t.toLowerCase()!=="minion");
+    stats.languages = list(raw.languages ?? [],100).map(v=>plain(v));
+    for (const field of ["resistances","weaknesses"]) {
+      system.attributes[field] = list(raw[field] ?? [],12).map(v=>{
+        check(["acid","cold","electricity","fire","physical","water","critical-hits","precision","area-damage"].includes(v?.type));
+        return {type:v.type,value:integer(v.value,1,20)};
+      });
+    }
+    if (raw.tremorsense===true) system.perception.senses.push({type:"tremorsense",acuity:"imprecise",range:30});
+    if (raw.swarm===true) system.attributes.immunities = ["grabbed","prone","restrained"].map(type=>({type}));
+    if (raw.voidHealing===true) system.attributes.negativeHealing = true;
+  }
   if (construct) {
     stats.languages = list(raw.languages ?? [],4).map(v=>plain(v));
     stats.traits = ["Construct","Minion"];
@@ -142,24 +158,31 @@ function companion(raw, level, hero, construct=false) {
     if (range>0 && range<=120) system.perception.senses.push({type:"scent",acuity:"imprecise",range});
   }
   const strikes = list(raw.strikes,6).map(s=>{
-    check(typeof s?.damage==="string" && /^[1-3]d(?:4|6|8|10|12)(?:[+-]\d{1,2})?$/.test(s.damage));
+    check(typeof s?.damage==="string" && /^[1-4]d(?:4|6|8|10|12)(?:[+-]\d{1,2})?$/.test(s.damage) && (eidolon || s.damage[0]!=="4"));
     check(["slashing","piercing","bludgeoning",...energy].includes(s.damageType));
     const traits = list(s.traits,12).map(v=>plain(v));
     const allowed = ["agile","finesse","magical","shove","reach-10","reach-15","nonlethal","holy","unholy"];
     if (construct) allowed.push("disarm","grapple","trip","hampering","versatile-p","versatile-s","versatile-b",
       "razing","tearing","concussive","ranged-trip","modular-bps","propulsive");
+    if (eidolon) {
+      allowed.push("disarm","grapple","trip","propulsive","versatile-p","versatile-b","versatile-s","forceful",
+        "sweep","fatal-d10","deadly-d8","air","earth","fire","metal","water","wood",
+        "versatile-acid","versatile-cold","versatile-electricity","versatile-fire","reach-20");
+      check(s.range==null || s.range===30);
+    }
     check(traits.every(t=>allowed.includes(t)));
     if (construct && s.range!=null) check([30,60].includes(s.range));
     if (construct && s.boost!=null) check(["acid","cold","electricity","fire","slashing","piercing","bludgeoning"].includes(s.boost));
     return {name:plain(s.name),attack:integer(s.attack,-5,50),damage:s.damage,damageType:s.damageType,traits,
-      range:construct && s.range, boost:construct && s.boost, persistent:construct && s.persistent===true,
+      range:(construct || eidolon) && s.range, fire:eidolon && s.fire===true, boost:construct && s.boost, persistent:construct && s.persistent===true,
       extra:s.extra ? plain(s.extra,200) : ""};
   });
-  const actions = list(raw.actions,32).map(a=>{
+  if (eidolon) check(strikes.length>=2 && strikes.length<=3);
+  const actions = list(raw.actions,eidolon ? 64 : 32).map(a=>{
     check([0,1,2,3,"reaction","free"].includes(a?.cost));
     return {name:plain(a.name),cost:a.cost,description:plain(a.description,4096)};
   });
-  return {...stats,animal:!construct,construct,name,personalName,type,tier,senses,strikes,actions,active:raw.active===true};
+  return {...stats,companionKind,animal:companionKind==="animal",construct,eidolon,name,personalName,type,tier,senses,strikes,actions,active:raw.active===true};
 }
 
 function follower(raw, level) {
@@ -195,7 +218,8 @@ export function parse(raw) {
   }
   const level = integer(raw.level, 1, 20);
   const animals = list(raw.animals ?? [],4).map(f=>companion(f,level,name));
-  const construct = raw.construct == null ? null : companion(raw.construct,level,name,true);
+  const construct = raw.construct == null ? null : companion(raw.construct,level,name,"construct");
+  const eidolon = raw.eidolon == null ? null : companion(raw.eidolon,level,name,"eidolon");
   check(new Set(animals.map(f=>f.slot)).size===animals.length && animals.filter(f=>f.active).length<=2);
   const followers = list(raw.followers ?? [],4).map(f=>follower(f,level));
   check(new Set(followers.map(f=>f.slot)).size === followers.length && followers.filter(f=>f.active).length<=1);
@@ -253,7 +277,7 @@ export function parse(raw) {
   const languages = list(raw.languages ?? [], 100).map(v => text(v));
   const slots = list(raw.slots ?? [], 11).map(v => integer(v, 0, 99));
   return {id:raw.id, name, revision:integer(raw.revision, 1, 2**31), system, entries, review, languages, slots, choices,
-    legacySlots:raw.featSlots === undefined, followers, animals, construct, familiar:parseFamiliar(raw.familiar, name),
+    legacySlots:raw.featSlots === undefined, followers, animals, construct, eidolon, familiar:parseFamiliar(raw.familiar, name),
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
 

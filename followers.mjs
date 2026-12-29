@@ -3,10 +3,10 @@ import {abilities, equipShield, getShield} from "./abilities.mjs";
 
 // A file can describe numbered slots. Only the chosen world actor determines
 // which NPCs those slots refer to. Copies of a captain start with a new roster.
-function linked(world, captain, {slot,animal,construct}) {
+function linked(world, captain, {slot,animal,construct,eidolon}) {
   if (!captain) return [];
-  if (construct) return Array.from(world.actors.values()).filter(a=>a.type==="npc" && !a.pack && !a.isToken &&
-    a.getFlag(ID,"constructMaster")===captain.id);
+  if (construct || eidolon) return Array.from(world.actors.values()).filter(a=>a.type==="npc" && !a.pack && !a.isToken &&
+    a.getFlag(ID,eidolon?"eidolonMaster":"constructMaster")===captain.id);
   if (slot === undefined) {
     return Array.from(world.actors.values()).filter(a=>a.type==="familiar" && !a.pack && !a.isToken &&
       a.system.master?.id===captain.id);
@@ -18,10 +18,12 @@ function linked(world, captain, {slot,animal,construct}) {
 export function previewRoster(plan, target, world) {
   const rows = [...plan.followers,...(plan.animals ?? [])];
   if (plan.construct) rows.push(plan.construct);
+  if (plan.eidolon) rows.push(plan.eidolon);
   if (plan.familiar) rows.push(plan.familiar);
   return rows.map(f=>{
     const matches = linked(world,target?.actor,f);
     if (matches.length>1 && f===plan.familiar) throw Error("С персонажем связано несколько фамильяров. Проверьте связи с хозяином.");
+    if (matches.length>1 && f.eidolon) throw Error("Несколько NPC связаны с эйдолоном. Проверьте копии.");
     if (matches.length>1 && f.construct) throw Error("Несколько NPC связаны с конструктом. Проверьте копии.");
     if (matches.length>1 && f.animal) throw Error("Несколько NPC связаны со спутником №"+f.slot+". Проверьте копии.");
     if (matches.length>1) throw Error("Несколько актёров связаны с последователем №"+f.slot+". Проверьте копии.");
@@ -34,7 +36,7 @@ function checkRow(row, captain, world, ActorClass) {
   const matches = linked(world,captain,row.f);
   if (matches.length !== Number(!!row.actor) || matches[0] !== row.actor ||
       (row.actor && JSON.stringify(row.actor.toObject()) !== row.snapshot)) {
-    throw Error((row.familiar?"Фамильяр или его хозяин изменился.":(row.f.animal||row.f.construct)?"Изменился спутник.":"Состав или лист последователя изменился.")+" Начните импорт заново.");
+    throw Error((row.familiar?"Фамильяр или его хозяин изменился.":row.f.companionKind?"Изменился спутник.":"Состав или лист последователя изменился.")+" Начните импорт заново.");
   }
   if (row.actor ? !row.actor.canUserModify(world.user,"update") : !ActorClass.canUserCreate(world.user)) {
     throw Error("Нет права "+(row.actor?"изменить":"создать")+" актёра для «"+row.f.name+"».");
@@ -118,6 +120,7 @@ function companionItems(f) {
   for (const s of f.strikes) {
     const range = s.range ? {increment:s.range,max:null} : null;
     const damageRolls = {base:{damage:s.damage,damageType:s.damageType}};
+    if (s.fire) damageRolls.fire = {damage:"1",damageType:"fire"};
     if (s.boost) {
       damageRolls.boost = {damage:"1d6",damageType:s.boost};
       if (s.persistent) damageRolls.persistent = {damage:"1d8",damageType:s.boost,category:"persistent"};
@@ -131,7 +134,7 @@ function companionItems(f) {
       actionType:{value:count?"action":a.cost||"passive"},actions:{value:count},
       description:{value:"<p>"+a.description+"</p>"},traits:{value:[]},rules:[]}});
   }
-  return items.map(item=>({...item,flags:{[ID]:{[f.construct?"constructItem":"animalItem"]:true}}}));
+  return items.map(item=>({...item,flags:{[ID]:{[f.companionKind+"Item"]:true}}}));
 }
 
 function npcData(f, captain, revision, art, config, review, shield) {
@@ -148,8 +151,8 @@ function npcData(f, captain, revision, art, config, review, shield) {
     else other.push(lang);
   }
   system.details.languages = {value,details:other.join(", ")};
-  const description = [f.ancestry,f.type,f.tier,f.construct?null:f.active?"Активный":"Резерв"].filter(Boolean).join(" · ");
-  if (f.animal || f.construct) {
+  const description = [f.ancestry,f.type,f.tier,f.construct || f.eidolon?null:f.active?"Активный":"Резерв"].filter(Boolean).join(" · ");
+  if (f.companionKind) {
     if (f.construct) {
       const types = ["bleed","death-effects","disease","doomed","drained","fatigued","healing","nonlethal-attacks",
         "paralyzed","poison","sickened","unconscious","vitality","void"];
@@ -159,8 +162,12 @@ function npcData(f, captain, revision, art, config, review, shield) {
       if (strike.extra) review.push(f.name+" · "+strike.name+" · "+strike.extra);
     }
     system.details.publicNotes = "<p>"+description+"</p>"+(f.senses?"<p>"+f.senses+"</p>":"");
+    if (f.eidolon) {
+      system.details.publicNotes += "<p>Общие ОЗ, действия и штраф за повторные атаки с призывателем. Отслеживайте их вручную.</p>";
+    }
     return {type:"npc", name:f.name, system, items:companionItems(f),
-      flags:{[ID]:{...(f.construct?{constructMaster:captain.id}:{animalMaster:captain.id,slot:f.slot}),revision,active:f.active,role:f.type,tier:f.tier}},
+      flags:{[ID]:{[f.companionKind+"Master"]:captain.id,...(f.animal?{slot:f.slot}:{}),
+        revision,active:f.active,role:f.type,tier:f.tier}},
       ...(art.portrait ? {img:art.portrait} : {}),
       prototypeToken:{name:f.name,actorLink:true,...(art.token ? {texture:{src:art.token},ring:{enabled:false}} : {})}};
   }
@@ -227,8 +234,8 @@ async function updateNpc(row, source, world) {
   const prior = JSON.parse(row.snapshot);
   const fresh = new row.actor.constructor({...source,items:[]}).toObject();
   if (prior.system._migration) fresh.system._migration = prior.system._migration;
-  if (row.f.animal || row.f.construct) {
-    const marker = row.f.construct?"constructItem":"animalItem";
+  if (row.f.companionKind) {
+    const marker = row.f.companionKind+"Item";
     const keep = prior.items.filter(item=>!item.flags?.[ID]?.[marker]);
     const name = row.f.personalName || prior.name;
     const token = updatedToken(prior,source,row.f.personalName);
@@ -298,7 +305,7 @@ export async function importActors(plan, roster, target, world, ActorClass, art,
       if (target) checkTarget(target,world);
       checkRow(row,captain,world,ActorClass);
       const source = row.familiar ? familiarData(row.f,captain,plan,art.familiar ?? {}) :
-        npcData(row.f,captain,plan.revision,row.f.construct ? art.construct ?? {} : (row.f.animal ? art.animals : art.followers)?.[row.f.slot] ?? {},config,review,shield);
+        npcData(row.f,captain,plan.revision,row.f.construct || row.f.eidolon ? art[row.f.companionKind] ?? {} : (row.f.animal ? art.animals : art.followers)?.[row.f.slot] ?? {},config,review,shield);
       if (row.actor) {
         try {
           if (row.familiar) await updateFamiliar(row,source,world);
