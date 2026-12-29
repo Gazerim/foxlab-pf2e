@@ -178,7 +178,7 @@ function configure(item,meta) {
   item._id??=id();
   ((item.flags??={})[ID]??={}).gear=meta;
   const rules=item.system.rules??=[];
-  if (!rules.some(r=>r.key===ruleKey)) rules.push({key:ruleKey,priority:190,requiresEquipped:false,requiresInvestment:false});
+  if (!rules.some(r=>r.key===ruleKey)) rules.push({key:ruleKey,priority:5,requiresEquipped:false,requiresInvestment:false});
 }
 
 function attach(part,host) {
@@ -277,16 +277,17 @@ function attachmentRules(part,host) {
     const resistance=text.match(/Armor\s+You gain resistance (\d+) to (\w+)/i);
     const rider=text.match(/Weapon\s+After you cast [^.]*?additional (?:@Damage\[)?1d([468])(?:\[|\s+)(\w+)/i);
     const grade=kind.includes("major")?2:kind.includes("greater")?1:0;
-    if (host.type==="armor"&&resistance&&riderTypes.has(resistance[2])) {
+    if (host.type==="armor"&&(kind.startsWith("jolt-coil")||resistance&&riderTypes.has(resistance[2]))) {
       const amount=kind.startsWith("jolt-coil")?[2,3,5][grade]:Number(resistance[1]);
-      rules.push({key:"Resistance",type:resistance[2],value:amount,label:part.name});
+      rules.push({key:"Resistance",type:resistance?.[2]??"electricity",value:amount,label:part.name});
     }
     if (host.type==="weapon"&&(rider||kind.startsWith("jolt-coil"))) {
       const type=rider?.[2]??"electricity";
       if (!riderTypes.has(type)) return;
       const option="foxlab:spellheart:"+part._id;
+      const selector=flag(host).kind==="handwraps-of-mighty-blows"?"unarmed-damage":target+"-damage";
       toggle(rules,option,part.name+" · после заклинания");
-      rules.push({key:"DamageDice",label:part.name,selector:target+"-damage",dieSize:"d"+(rider?.[1]??[4,6,8][grade]),
+      rules.push({key:"DamageDice",label:part.name,selector,dieSize:"d"+(rider?.[1]??[4,6,8][grade]),
         diceNumber:1,damageType:type,predicate:[option]});
     }
   }
@@ -545,7 +546,7 @@ function formCandidate(row,item) {
   if (row.type!=="weapon"||!s?.damage?.die||s.category==="unarmed"||s.specific||
       s.traits?.value?.some(t=>t.startsWith("attached")||t==="magical"||t==="combination")) return false;
   if (meta.kind==="chaplains-cudgel") {
-    const favored=meta.favored??item.actor.deity?.system?.weapons?.join(" or ");
+    const favored=meta.favored??item.actor.deity?.favoredWeapons?.join?.(" or ");
     const names=favored?.split(/, | or /i).map(slug);
     return !names?.length||[s.slug,row.flags?.babele?.originalName,row.name].some(n=>n&&names.includes(slug(n)));
   }
@@ -656,8 +657,24 @@ async function gearDialog(actor,root) {
       }
     } else if (linked) {
       select("Достать с рунами",[["","Вернуть оружие"],...linked.map(k=>[k,name(k)])],meta.drawn??"",k=>draw(actor,item,k));
-      if (kind==="gunners-bandolier") select("Перезарядка при возврате",[["","—"],...linked.map(k=>[k,name(k)])],
-        meta.reload??"",k=>save("reload",k));
+      if (kind==="gunners-bandolier") {
+        const choices=[];
+        for (const key of linked) {
+          const gun=own.get(key);
+          if (!gun||gun.ammo?.quantity>0||gun.isHeld&&meta.drawn!==key) continue;
+          for (const ammo of actor.itemTypes.ammo??[]) {
+            if (ammo.quantity>0&&ammo.isAmmoFor(gun)) choices.push({gun,ammo});
+          }
+        }
+        if (choices.length) select("Вернуть и перезарядить",[["","—"],...choices.map(({gun,ammo},i)=>
+          [String(i),name(gun.id)+" · "+ammo.name])],"",async k=>{
+          if (!k) return;
+          const {gun,ammo}=choices[Number(k)];
+          await draw(actor,item,"");
+          if (!writable(actor)||gun.isHeld||gun.ammo?.quantity>0||!ammo.isAmmoFor(gun)||
+              !await gun.attach(ammo,{quantity:1,stack:true})) throw Error("Не удалось перезарядить оружие.");
+        });
+      }
     }
     const runes=meta.runes??item.system.runes;
     if (meta.runes) row.append(node("small",["+"+runes.potency,"Striking "+runes.striking,...runes.property].join(" · ")));

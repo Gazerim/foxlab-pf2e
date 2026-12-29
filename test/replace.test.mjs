@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {ID, canReplace, checkTarget, parse, replace, replacementBlocker} from "../import.mjs";
+import {ID, canReplace, checkTarget, parse, replace, replacementBlocker, resolve} from "../import.mjs";
 
 const raw = {
   format:"foxlab-pf2e/1", id:"01234567-89ab-cdef-0123-456789abcdef", name:"Aster", revision:5,
@@ -36,11 +36,11 @@ class Character {
     Object.assign(this.source,structuredClone(fields));
     return this;
   }
-  async createEmbeddedDocuments(kind, [data]) {
+  async createEmbeddedDocuments(kind, [data], options={}) {
     this.calls.push(data.name);
     if (data.name===this.fail) throw Error("write failed");
     if (data.name===this.skip) return [];
-    const item = {...data,_id:"generated-"+this.source.items.length};
+    const item = options.keepId ? {...data,id:data._id} : {...data,_id:"generated-"+this.source.items.length};
     this.source.items.push(item);
     return [item];
   }
@@ -156,4 +156,29 @@ test("use the directory context hook even for an owner without permission to cre
   assert.equal(entries[0].condition({dataset:{entryId:"missing"}}),false);
   actor.editable=false;
   assert.equal(entries[0].condition(row),false);
+});
+
+test("gear replacement rewires identical weapons in this actor and rolls back a failed write", async()=>{
+  const {actor,world,target}=setup();
+  const packet={...raw,identity:{},equipment:[
+    {name:"Knife",quantity:1,equipped:true,gear:{weaponRunes:{potency:1,striking:1,property:["Flaming"]}}},
+    {name:"Knife",quantity:1,equipped:true},
+    {name:"Doubling Rings",quantity:1,equipped:true,invested:true,gear:{pair:[1,2]}}
+  ]};
+  const docs=[{_id:"one",name:"Knife",type:"weapon"},{_id:"two",name:"Doubling Rings",type:"equipment"}];
+  const packs=new Map([["pf2e.equipment-srd",{getIndex:async()=>docs,getDocuments:async()=>docs.map(d=>({
+    id:d._id,uuid:"Compendium.example."+d._id,type:d.type,toObject:()=>({...d,system:{}})}))}]]);
+  const fresh=()=>resolve(parse(packet),packs);
+  await replace(await fresh(),target,world);
+  const old=actor.toObject();
+  await replace(await fresh(),{actor,snapshot:JSON.stringify(old)},world);
+  const now=actor.toObject();
+  const [first,second,rings]=now.items;
+  assert.equal(now.items.length,3);
+  assert.notEqual(first.id,old.items[0].id);
+  assert.deepEqual(rings.flags[ID].gear.pair,[first.id,second.id]);
+  assert.deepEqual(first.system.runes.property,["flaming"]);
+  actor.fail="Doubling Rings";
+  await assert.rejects(replace(await fresh(),{actor,snapshot:JSON.stringify(now)},world),/восстановлен/);
+  assert.deepEqual(actor.toObject(),now);
 });
