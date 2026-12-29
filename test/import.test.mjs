@@ -49,6 +49,27 @@ function pack(...rows) {
     }
   };
 }
+test("formula book uses local physical documents without purchasing copies",async()=>{
+  const packet={...raw,identity:{},feats:[],spells:[],skills:{},languages:[],copper:0,equipment:[],
+    formulas:["Lesser Sample","Sample (Lesser)","Tonic","Unknown","Ambiguous","Not physical"],
+    review:["Формулы · Sample","Other"]};
+  const packs=new Map([["pf2e.equipment-srd",pack(["weapon","Sample (Lesser)"],["consumable","Tonic"],
+    ["equipment","Ambiguous"],["armor","Ambiguous"],["spell","Not physical"])]]);
+  const plan=await resolve(parse(packet),packs);
+  assert.deepEqual(plan.matched,[]);
+  assert.deepEqual(plan.formulaSummary,["Sample (Lesser)","Tonic"]);
+  const {actor}=await create(plan,{create:async data=>({...data,items:[]})});
+  assert.deepEqual(actor.system.crafting.formulas,[{uuid:"Compendium.Sample (Lesser)"},{uuid:"Compendium.Tonic"}]);
+  assert.deepEqual(actor.items,[]);
+  assert.ok(!plan.review.includes(packet.review[0])&&plan.review.includes("Other"));
+  for(const name of packet.formulas.slice(3))assert.ok(plan.review.some(s=>s.endsWith(name)));
+  const old=await resolve(parse({...packet,formulas:undefined}),packs);
+  assert.ok(old.review.includes(packet.review[0]));
+  assert.equal(old.system.crafting,undefined);
+  for(const formulas of [[{uuid:"forged"}],[""],Array(4097).fill("a")])
+    assert.throws(()=>parse({...packet,formulas}));
+});
+
 test("familiar artwork accepts only embedded JPEG and PNG, independently of hero art", () => {
   const pet = {type:"Standard Familiar",abilities:[{name:"Flier"}]};
   const parsePet = data=>parse({...raw,familiar:{...pet,...data}}).familiar;

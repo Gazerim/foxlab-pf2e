@@ -317,8 +317,9 @@ export function parse(raw) {
     else review.push("Навык · " + text(skill));
   }
   const languages = list(raw.languages ?? [], 100).map(v => text(v));
+  const formulas = [...new Set(list(raw.formulas ?? [], 4096).map(v=>text(v)))];
   const slots = list(raw.slots ?? [], 11).map(v => integer(v, 0, 99));
-  return {id:raw.id, name, revision:integer(raw.revision, 1, 2**31), system, entries, review, languages, slots, choices,
+  return {id:raw.id, name, revision:integer(raw.revision, 1, 2**31), system, entries, review, languages, slots, choices, formulas,
     legacySlots:raw.featSlots === undefined && raw.featDetails === undefined, followers, animals, construct, eidolon, familiar:parseFamiliar(raw.familiar, name),
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
@@ -533,6 +534,7 @@ function familiarItem(entry, sources, review) {
 export async function resolve(data, collection, languages = {}) {
   const sources = new Map(), matched = [];
   const review = data.review.filter(line=>(!data.familiar || !line.startsWith("Фамильяр · ")) &&
+    (!data.formulas.length || !line.startsWith("Формулы · ")) &&
     (!line.startsWith("Врождённые заклинания предметов · ") || !data.entries.some(e=>e.innate)));
   const known = new Set(Object.keys(languages));
   const learned = [];
@@ -548,7 +550,7 @@ export async function resolve(data, collection, languages = {}) {
       entries.push(...data.familiar.abilities.filter(a =>
         witchActions.has(normalize(a.name)) === (kind === "familiarAction")));
     }
-    if (kind === "equipment") entries.push(...extraEquipment(entries));
+    if (kind === "equipment") entries.push(...extraEquipment(entries), ...data.formulas.map(name=>({name})));
     if (kind === "attack" && data.choices.animalAttack) entries.push({name:"Animal Attack"});
     if (kind === "mind") {
       for (const [key, title] of minds) {
@@ -589,6 +591,16 @@ export async function resolve(data, collection, languages = {}) {
       sources.set(kind, {byName, docs:new Map(docs.map(doc => [doc.id, doc]))});
     } catch { review.push("Недоступен компендиум " + name); }
   }));
+  // Crafting references local compendium documents, never inventory copies
+  // or UUIDs supplied by the packet. One family can contain multiple grades.
+  const book = new Map();
+  for (const name of data.formulas) {
+    const doc = lookup(sources.get("equipment"), name);
+    if (!doc?.uuid || !physical.has(doc.type) || doc.type === "kit") {
+      review.push("Не найдена однозначная формула · " + name);
+    } else book.set(doc.uuid, doc.name || name);
+  }
+  if (book.size) data.system.crafting = {formulas:[...book.keys()].map(uuid=>({uuid}))};
   for (const entry of data.entries) {
     if (entry.kind === "lore") {
       matched.push({...entry, source:{type:"lore", name:entry.name, system:{proficient:{value:entry.rank}}}});
@@ -638,7 +650,7 @@ export async function resolve(data, collection, languages = {}) {
   if (learned.length) data.system.details.languages = {value:learned};
   const familiar = data.familiar && {...data.familiar,
     items:data.familiar.abilities.map(a => familiarItem(a, sources, review))};
-  return {...data, matched, review, familiar, gearSummary};
+  return {...data, matched, review, familiar, gearSummary, formulaSummary:[...book.values()]};
 }
 
 function casting(plan, focus) {

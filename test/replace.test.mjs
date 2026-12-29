@@ -62,6 +62,16 @@ function setup() {
   return {actor,other,target,world,source};
 }
 
+test("replacement writes a formula book separately from inventory",async()=>{
+  const {actor,target,world}=setup();
+  const book={formulas:[{uuid:"Compendium.Test.Sample"}]};
+  const incoming=plan();
+  incoming.system.crafting=book;
+  await replace(incoming,target,world);
+  assert.deepEqual(actor.system.crafting,book);
+  assert.deepEqual(actor.toObject().items.map(i=>i.name),["Fighter","Shield"]);
+});
+
 test("replace the exact directory actor, preserving world links, ownership, unrelated flags and token settings", async()=>{
   const {actor,other,target,world,source} = setup();
   const result = await replace(plan(),target,world,{portrait:"new.jpg",token:"new.png"});
