@@ -1,7 +1,9 @@
 import {ID, parse, resolve, canReplace, replacementBlocker} from "./import.mjs";
 import {previewRoster, checkRoster, importActors} from "./followers.mjs";
 import {registerFollowerEffects} from "./effects.mjs";
+import {registerGear} from "./gear.mjs";
 
+registerGear(Hooks);
 registerFollowerEffects(Hooks);
 
 const actorClass = () => CONFIG.Actor.documentClass;
@@ -249,6 +251,7 @@ async function preview(raw, target = null) {
       }
     }
     details(box, "Найдено", plan.matched.map(e => e.source.name + (e.quantity > 1 ? " × " + e.quantity : "")));
+    details(box, "Руны и связи снаряжения", plan.gearSummary);
     details(box, "Проверить вручную", plan.review, true);
     box.append(node("p", "PF2e пересчитает показатели по базовым модификаторам и может запросить дополнительные выборы."));
     const footer = node("footer");

@@ -340,3 +340,147 @@ test("old files use the first available compatible slot and keep the system's pr
   assert.equal(actor.items[1].system.location,"skill-4");
   assert.equal(actor.items[2].name,"Scurry!");
 });
+
+import {prepareActorGear,registerGear,draw} from "../gear.mjs";
+const gearItem=(name,gear={})=>({name,quantity:1,equipped:true,gear});
+const runeSet=(potency,striking,...property)=>({potency,striking,property});
+const gearPacket=equipment=>({...raw,identity:{},feats:[],spells:[],skills:{},languages:[],copper:0,equipment});
+const weapon=(type="slashing")=>({group:"sword",traits:{value:[]},usage:{value:"held-in-one-hand"},
+  damage:{damageType:type,dice:1,die:"d6"},runes:runeSet(0,0)});
+const gearPacks=()=>new Map([["pf2e.equipment-srd",pack(
+  ["weapon","Blade",weapon()],["weapon","Knife",{...weapon("piercing"),traits:{value:["thrown-10"]}}],
+  ["shield","Shield",{runes:{reinforcing:0},traits:{value:[]},hardness:5}],
+  ["weapon","Shield Boss",{...weapon("bludgeoning"),traits:{value:["attached-to-shield"]}}],
+  ["weapon","Mindlance",{...weapon("mental"),runes:runeSet(1,1)}],
+  ["weapon","Reinforced Stock",weapon("bludgeoning")],
+  ["weapon","Handwraps of Mighty Blows",{...weapon("bludgeoning"),usage:{value:"worngloves"},runes:{property:{0:""}}}],
+  ["equipment","Doubling Rings (Greater)"],["equipment","Blazons of Shared Power"],
+  ["equipment","Thrower's Bandolier"],["equipment","Jolt Coil",{usage:{value:"affixed-to-a-weapon"},traits:{value:["spellheart"]}}],
+  ["equipment","Shield Augmentation",{rules:[{key:"ChoiceSet",flag:"traitOne"},{key:"ChoiceSet",flag:"traitTwo"}]}],
+  ["equipment","Throwing Shield"],["equipment","Weapon Harness"],["armor","Armor",{}],
+  ["weapon","Test Combo",{...weapon(),meleeUsage:{group:"club"}}],
+  ["consumable","Runestone"],["equipment","Flaming",{usage:{value:"etched-onto-a-weapon"}}]
+)]]);
+const resolveGear=equipment=>resolve(parse(gearPacket(equipment)),gearPacks());
+const meta=item=>item.flags[ID].gear;
+
+function actorGear(plan) {
+  function prepare(s) {
+    const item={...structuredClone(s),id:s._id,isHeld:s.system.equipped?.carryType==="held",isEquipped:true,
+      isInvested:s.system.equipped?.invested,subitems:(s.system.subitems??[]).map(prepare)};
+    if (item.system.damage) item.system.damage.dice=1+(item.system.runes.striking??0);
+    return item;
+  }
+  const items=plan.matched.filter(e=>!e.nested).map(e=>prepare(e.source));
+  const actor={type:"character",items,synthetics:{strikeAdjustments:[],strikes:{}}};
+  prepareActorGear(actor);
+  return {items,adjust:actor.synthetics.strikeAdjustments[0].adjustWeapon};
+}
+
+test("untrusted gear positions, cycles, stacks, injected rules and impossible grades",async()=>{
+  for (const gear of [{attachedTo:0},{attachedTo:1},{linked:[2,2]},{pair:[1,2]},
+      {pair:[2,2]},{linked:["Actor.foo"]},{reinforcing:7},{weaponRunes:runeSet(4,0)},
+      {augmentation:["Backswing","Disarm"]},{unarmed:[{name:"@UUID[b]",die:"d6",damage:"P"}]}]) {
+    assert.throws(()=>parse(gearPacket([gearItem("Blade",gear),gearItem("Blade")])));
+  }
+  assert.throws(()=>parse(gearPacket([gearItem("Blade",{attachedTo:2}),gearItem("Blade",{attachedTo:1})])));
+  assert.throws(()=>parse(gearPacket([gearItem("Blade",{linked:[2]}),{name:"Blade",quantity:2}])));
+  const plan=await resolveGear([gearItem("Blade",{weaponRunes:runeSet(1,1,"Injected"),uuid:"bad",rules:["bad"],form:"bad"})]);
+  assert.equal(JSON.stringify(plan.matched).includes("bad"),false);
+  assert.deepEqual(plan.matched[0].source.system.runes,runeSet(1,1));
+  assert.ok(plan.review.some(line=>line.includes("Injected")));
+});
+
+test("same-name pair follows fresh document IDs, never replaces purchased runes, suppresses when thrown",async()=>{
+  const plan=await resolveGear([
+    {...gearItem("Doubling Rings (Greater)",{pair:[3,2],shareProperties:true}),invested:true},
+    gearItem("Blade",{weaponRunes:runeSet(1,0,"Frost")}),
+    gearItem("Blade",{weaponRunes:runeSet(2,1,"Shifting","Flaming (Greater)")})]);
+  const {items:[rings,second,first],adjust}=actorGear(plan);
+  assert.deepEqual(meta(rings).pair,[first.id,second.id]);
+  assert.notEqual(first.id,second.id);
+  adjust(second);
+  assert.deepEqual(second.system.runes,runeSet(2,1,"shifting","greaterFlaming"));
+  assert.equal(second.system.damage.dice,2);
+  assert.deepEqual(plan.matched[1].source.system.runes,runeSet(1,0,"frost"));
+  const thrown=actorGear(plan);
+  thrown.items[1].isRanged=true;
+  thrown.adjust(thrown.items[1]);
+  assert.deepEqual(thrown.items[1].system.runes,runeSet(1,0,"frost"));
+  plan.matched[0].source.system.equipped.invested=false;
+  const off=actorGear(plan);
+  off.adjust(off.items[1]);
+  assert.equal(off.items[1].system.runes.potency,1);
+});
+
+test("one native attachment tree, no duplicate top-level purchases, material and shield reinforcing",async()=>{
+  const plan=await resolveGear([
+    gearItem("Jolt Coil",{attachedTo:2}),gearItem("Shield Boss",{attachedTo:3,weaponRunes:runeSet(1,1,"Shock")}),
+    gearItem("Shield",{reinforcing:4}),gearItem("Blade",{material:{type:"Cold Iron",grade:"standard"}})]);
+  const actor={items:[],system:{},async createEmbeddedDocuments(_,docs,options) {
+    assert.ok(options.keepId);
+    this.items.push(...docs);
+    return docs.map(s=>({...s,id:s._id}));
+  }};
+  await create(plan,{create:async()=>actor});
+  assert.equal(actor.items.length,2);
+  const [shield,blade]=actor.items;
+  assert.equal(shield.system.runes.reinforcing,4);
+  const [boss]=shield.system.subitems;
+  assert.equal(boss.system.subitems[0].name,"Jolt Coil");
+  assert.deepEqual(boss.system.runes,runeSet(1,1,"shock"));
+  assert.ok(boss.system.rules.some(r=>r.key==="DamageDice"&&r.selector===boss._id+"-damage"));
+  assert.deepEqual(blade.system.material,{type:"cold-iron",grade:"standard"});
+  const missing=await resolveGear([gearItem("Shield Boss",{attachedTo:2}),gearItem("Unknown"),gearItem("Shield")]);
+  assert.equal(missing.matched[0].nested,undefined);
+  assert.ok(missing.review.some(s=>s.includes("связь")));
+});
+
+test("shield choices, stock, unarmed filtering, native combination and dormant stored rune",async()=>{
+  const plan=await resolveGear([gearItem("Shield"),
+    gearItem("Shield Augmentation",{attachedTo:1,augmentation:["Disarm","Thrown 10 feet"],weaponRunes:runeSet(1,1,"Returning")}),
+    gearItem("Mindlance",{weaponRunes:runeSet(2,2)}),
+    {...gearItem("Handwraps of Mighty Blows (+2 striking)",{weaponRunes:runeSet(2,1,"Keen"),
+      unarmed:[{name:"Claws",die:"d6",damage:"S",agile:true}]}),invested:true},
+    gearItem("Test Combo (Melee)",{combination:"Melee"}),
+    gearItem("Runestone",{stored:{kind:"weapon",name:"Flaming",uuid:"unsafe"}})]);
+  const {items:[shield,mind,wraps,combo,stone],adjust}=actorGear(plan);
+  assert.equal(shield.subitems[0].flags.pf2e.rulesSelections.traitTwo,"thrown");
+  const bash={id:shield.id,type:"weapon",system:weapon("bludgeoning")};
+  adjust(bash);
+  assert.equal(bash.system.damage.dice,2);
+  assert.ok(bash.system.traits.value.includes("thrown-10"));
+  adjust(mind.subitems[0]);
+  assert.deepEqual(mind.subitems[0].system.runes,runeSet(2,2));
+  assert.equal(wraps.system.equipped.carryType,"worn");
+  assert.ok(wraps.system.rules.some(r=>r.key==="Strike"&&r.label==="Claws"));
+  for (const type of ["slashing","bludgeoning"]) {
+    const fist={type:"weapon",system:{...weapon(type),category:"unarmed",runes:wraps.system.runes}};
+    adjust(fist);
+    assert.deepEqual(fist.system.runes.property,type==="slashing"?["keen"]:[]);
+  }
+  assert.equal(meta(combo).combination,"Melee");
+  assert.equal(stone.system.runes,undefined);
+  assert.equal(meta(stone).stored.compendium,"Compendium.Flaming");
+});
+
+test("a single drawn recipient and registration with PF2e",async t=>{
+  const plan=await resolveGear([{...gearItem("Thrower's Bandolier",{linked:[2,3],weaponRunes:runeSet(1,1,"Returning")}),invested:true},
+    gearItem("Knife"),{...gearItem("Knife"),equipped:false}]);
+  const {items:[rack,knife,other],adjust}=actorGear(plan);
+  adjust(knife);adjust(other);
+  assert.deepEqual(knife.system.runes,runeSet(1,1,"returning"));
+  assert.deepEqual(other.system.runes,runeSet(0,0));
+  const before=globalThis.game;
+  t.after(()=>{globalThis.game=before;});
+  globalThis.game={system:{id:"pf2e"},pf2e:{RuleElement:class {},RuleElements:{custom:{}}}};
+  registerGear({once:(k,fn)=>fn(),on:()=>{}});
+  assert.equal(typeof game.pf2e.RuleElements.custom.FoxLabGear,"function");
+  let saved;
+  const actor={type:"character",items:new Map([[other.id,other],[knife.id,knife]]),canUserModify:()=>true,
+    updateEmbeddedDocuments:async(_,changes)=>{saved=changes;}};
+  await draw(actor,rack,other.id);
+  assert.deepEqual(saved.map(s=>s._id),[rack.id,knife.id,other.id]);
+  actor.canUserModify=()=>false;
+  await assert.rejects(draw(actor,rack,knife.id));
+});
