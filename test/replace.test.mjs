@@ -42,7 +42,7 @@ class Character {
     if (data.name===this.skip) return [];
     const item = options.keepId ? {...data,id:data._id} : {...data,_id:"generated-"+this.source.items.length};
     this.source.items.push(item);
-    return [item];
+    return [{...item,id:item._id}];
   }
 }
 
@@ -61,6 +61,26 @@ function setup() {
   const world = {system:{id:"pf2e"},actors:new Map([[actor.id,actor],[other.id,other]]),user:{owner:true}};
   return {actor,other,target,world,source};
 }
+
+test("replacement applies spent and restored spontaneous slots and rolls back a failed write",async()=>{
+  const {actor,target,world}=setup();
+  const incoming=spent=>{
+    const data=parse({...raw,identity:{class:"Sorcerer"},slots:[5,3],equipment:[],spontaneous:[
+      {source:"Sorcerer",slots:[5,3],spent:[0,spent],spells:[],ability:"cha",tradition:"primal"}]});
+    data.matched=data.entries.map(e=>({...e,source:{type:e.kind,name:e.name,system:{}}}));
+    return data;
+  };
+  await replace(incoming(3),target,world);
+  const used=actor.toObject();
+  assert.equal(used.items[1].system.slots.slot1.value,0);
+  actor.fail="foxLab · Spells";
+  const again={actor,snapshot:JSON.stringify(used)};
+  await assert.rejects(replace(incoming(0),again,world),/восстановлен/);
+  assert.deepEqual(actor.toObject(),used);
+  actor.fail=null;
+  await replace(incoming(0),again,world);
+  assert.equal(actor.toObject().items[1].system.slots.slot1.value,3);
+});
 
 test("replacement maps preparation to fresh spell IDs and restores the snapshot on failed slot writes",async()=>{
   const {actor,target,world}=setup();

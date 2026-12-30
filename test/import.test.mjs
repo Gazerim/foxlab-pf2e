@@ -424,6 +424,57 @@ function spellActor(fail=false) {
   }};
 }
 
+const bard={source:"Bard",slots:[5,3,2],spent:[0,1,2],spells:[],ability:"cha",tradition:"occult"};
+const oracle={source:"Oracle",slots:[0,1],spent:[0,0],spells:[3],ability:"cha",tradition:"divine"};
+const spontaneousPacket={...preparedPacket,identity:{class:"Bard"},memorized:undefined,
+  slots:bard.slots,spontaneous:[bard,oracle],review:["Спонтанные ячейки · old","keep"]};
+
+test("spontaneous casting imports remaining uses separately from focus, innate and archetype spells",async()=>{
+  const plan=await resolve(parse(spontaneousPacket),magicPacks);
+  assert.ok(plan.slotSummary.includes("Bard · Ранг 2 · осталось 0 из 2"));
+  assert.ok(plan.review.includes("keep") && !plan.review.includes("Спонтанные ячейки · old"));
+  const {actor}=await create(plan,{create:async()=>spellActor()});
+  const group=name=>actor.items.find(i=>i.name==="foxLab · "+name);
+  const main=group("Spells"), extra=group("Oracle");
+  assert.equal(main.system.prepared.value,"spontaneous");
+  assert.equal(main.system.tradition.value,"occult");
+  assert.equal(main.system.slots.slot0.value,5);
+  assert.deepEqual(main.system.slots.slot1,{max:3,value:2,prepared:[]});
+  assert.deepEqual(main.system.slots.slot2,{max:2,value:0,prepared:[]});
+  assert.equal(extra.system.slots.slot1.value,1);
+  assert.equal(actor.items.find(i=>i.name==="Ray").system.location.value,extra.id);
+  assert.equal(actor.items.find(i=>i.name==="Bolt").system.location.value,main.id);
+  assert.equal(actor.items.find(i=>i.name==="Focus").system.location.value,group("Focus").id);
+  assert.equal(actor.items.filter(i=>i.name==="Light").length,2);
+  const missing=await resolve(parse(spontaneousPacket),new Map());
+  const empty=await create(missing,{create:async()=>spellActor()});
+  assert.equal(empty.actor.items.find(i=>i.name==="foxLab · Spells").system.slots.slot1.value,2);
+  const old=await resolve(parse({...spontaneousPacket,spontaneous:undefined}),magicPacks);
+  const legacy=await create(old,{create:async()=>spellActor()});
+  assert.equal(legacy.actor.items.find(i=>i.name==="foxLab · Spells").system.slots.slot1.value,3);
+});
+
+test("prepared and apparition spellcasting use separate entries",async()=>{
+  const packet={...preparedPacket,identity:{class:"Animist"},slots:[1,1],
+    memorized:{standard:[[1],[2]],expended:[{group:"standard",rank:1,slot:1}]},
+    spontaneous:[{...oracle,source:"Apparition",ability:"wis",spent:[0,1]}]};
+  const {actor}=await create(await resolve(parse(packet),magicPacks),{create:async()=>spellActor()});
+  const groups=actor.items.filter(i=>i.type==="spellcastingEntry");
+  assert.equal(groups.find(g=>g.name==="foxLab · Spells").system.slots.slot1.prepared[0].expended,true);
+  const group=groups.find(g=>g.name==="foxLab · Apparition");
+  assert.equal(group.system.slots.slot1.value,0);
+  assert.deepEqual(actor.items.filter(i=>i.name==="Ray").map(i=>i.system.location.value),[group.id]);
+});
+
+test("spontaneous pools validate sources, maxima, ranks, uses and spell positions",()=>{
+  for (const invalid of [null,[null],[bard,bard],...[{spent:[1,0,0]},{spent:[0,4,0]},{spent:[0,-1,0]},
+    {spent:[0,1.5,0]},{spent:[0,0]},{source:"Apparition"},{source:"Wizard"},{ability:"str"},
+    {tradition:"unknown"},{slots:[5,4,2]}].map(edit=>[{...bard,...edit}]),
+    [{...oracle,spells:["uuid"]}],[{...oracle,spells:[1,1]}],[{...oracle,spells:[99]}]]) {
+    assert.throws(()=>parse({...spontaneousPacket,spontaneous:invalid}));
+  }
+});
+
 test("memorized slots preserve gaps, repeats, heightening, school and innate copies",async()=>{
   const plan=await resolve(parse(preparedPacket),magicPacks);
   assert.equal(plan.preparationSummary.length,6);
