@@ -399,6 +399,91 @@ test("preselect heritage, nested multiclass grants, skill mastery and independen
   assert.ok(!(await resolve(parse(packet),packs)).matched.some(e=>e.name==="Guarded Advance (Guardian)"));
 });
 
+const preparedPacket = {...raw,identity:{class:"Wizard"},feats:[],skills:{},languages:[],copper:0,
+  spells:["Light","Bolt","Ray","Focus","Unknown","Double","Extra"],slots:[2,4,2],
+  memorized:{standard:[[1],[2,null,2],[2]],school:[[null],[2],[3]]},
+  review:["Подготовлено · old","keep"],equipment:[{name:"Charm",quantity:1,equipped:true}],
+  itemSpells:[{item:1,tradition:"divine",name:"Light",rank:2,uses:0}]};
+const magicPacks = new Map([
+  ["pf2e.spells-srd",pack(["spell","Light",{traits:{value:["cantrip"]}}],
+    ["spell","Bolt",{level:{value:1}}],["spell","Ray",{level:{value:2}}],
+    ["spell","Focus",{traits:{value:["focus"]}}],["spell","Double"],["spell","Double"],["spell","Extra"])],
+  ["pf2e.equipment-srd",pack(["equipment","Charm"])]
+]);
+
+function spellActor(fail=false) {
+  return {items:[],system:{},async createEmbeddedDocuments(_, [source]) {
+    const doc = {...source,id:"local"+this.items.length};
+    this.items.push(doc);
+    doc.update=async changes=>{
+      if (fail) return null;
+      for (const [field,row] of Object.entries(changes)) doc.system.slots[field.split(".")[2]].prepared=row;
+      return doc;
+    };
+    return [doc];
+  }};
+}
+
+test("memorized slots preserve gaps, repeats, heightening, school and innate copies",async()=>{
+  const plan=await resolve(parse(preparedPacket),magicPacks);
+  assert.equal(plan.preparationSummary.length,6);
+  assert.ok(!plan.review.includes("Подготовлено · old") && plan.review.includes("keep"));
+  const {actor}=await create(plan,{create:async()=>spellActor()});
+  const group=name=>actor.items.find(i=>i.name==="foxLab · "+name);
+  const standard=group("Spells"), school=group("School");
+  const spells=g=>actor.items.filter(i=>i.system.location?.value===g.id);
+  const id=(g,name)=>spells(g).find(i=>i.name===name).id;
+  const ready=id=>({id,expended:false});
+  const bolt=id(standard,"Bolt");
+  assert.equal(standard.system.slots.slot1.max,3);
+  assert.deepEqual(standard.system.slots.slot1.prepared,[ready(bolt),ready(null),ready(bolt)]);
+  assert.deepEqual(standard.system.slots.slot2.prepared,[ready(bolt)]);
+  assert.deepEqual(standard.system.slots.slot0.prepared,[ready(id(standard,"Light"))]);
+  assert.deepEqual(school.system.slots.slot1.prepared,[ready(id(school,"Bolt"))]);
+  assert.notEqual(id(school,"Bolt"),bolt);
+  assert.deepEqual(school.system.slots.slot2.prepared,[ready(id(school,"Ray"))]);
+  assert.equal(spells(standard).length,3);
+  assert.equal(spells(group("Focus"))[0].name,"Focus");
+  assert.equal(actor.items.filter(i=>i.name==="Light").length,2);
+  const {review}=await create(plan,{create:async()=>spellActor(true)});
+  assert.ok(review.some(line=>line.includes("вручную · School")));
+});
+
+test("missing, ambiguous, focus, cantrip and over-rank matches leave only those slots empty",async()=>{
+  const data=parse({...preparedPacket,slots:[1,6],memorized:{standard:[[2],[5,6,4,1,3,2]]}});
+  const plan=await resolve(data,magicPacks);
+  assert.equal(plan.review.filter(s=>s.startsWith("Ячейка останется пустой")).length,6);
+  assert.equal(plan.preparationSummary.length,1);
+  const {actor}=await create(plan,{create:async()=>spellActor()});
+  const slots=actor.items.find(i=>i.name==="foxLab · Spells").system.slots;
+  assert.deepEqual(slots.slot1.prepared.map(p=>p.id),[null,null,null,null,null,actor.items.find(i=>i.name==="Bolt").id]);
+  const missing=await resolve(data,new Map());
+  assert.equal(missing.preparationSummary.length,0);
+  assert.equal(missing.review.filter(s=>s.startsWith("Ячейка останется пустой")).length,7);
+});
+
+test("font groups, empty preparations, old packets and invalid spell references",async()=>{
+  for (const key of ["divineFont","battleFont"]) {
+    const data=parse({...preparedPacket,identity:{class:"Cleric"},slots:[1,3],
+      memorized:{standard:[[null],[null]],[key]:[[],[2,2]]}});
+    const {actor}=await create(await resolve(data,magicPacks),{create:async()=>spellActor()});
+    const font=actor.items.find(i=>i.name.endsWith(" Font"));
+    assert.equal(font.system.tradition.value,"divine");
+    assert.equal(font.system.ability.value,"wis");
+    assert.equal(font.system.slots.slot1.prepared.length,2);
+    assert.equal(font.system.slots.slot1.prepared[0].id,font.system.slots.slot1.prepared[1].id);
+  }
+  const old=await resolve(parse({...preparedPacket,memorized:undefined}),magicPacks);
+  assert.equal(old.memorized,null);
+  assert.ok(old.review.includes("Подготовлено · old"));
+  for (const bad of [0,-1,1.5,8,"1",{id:"foreign"},undefined]) {
+    assert.throws(()=>parse({...preparedPacket,slots:[1],memorized:{standard:[[bad]]}}));
+  }
+  for (const bad of [{slots:[1,3,2]}, {identity:{class:"Bard"}}, {memorized:{standard:[[1,1]]},slots:[2]},
+    {memorized:{...preparedPacket.memorized,tradition:"bad"}}, {memorized:{standard:[Array(21).fill(null)]},slots:[21]}])
+    assert.throws(()=>parse({...preparedPacket,...bad}));
+});
+
 test("innate spells retain their item, tradition and daily uses even when a spell is also known",async()=>{
   const packs=new Map([
     ["pf2e.spells-srd",pack(["spell","Light",{traits:{value:["cantrip"]}}],["spell","Darkness",{level:{value:2}}])],

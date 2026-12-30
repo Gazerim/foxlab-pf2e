@@ -62,6 +62,39 @@ function setup() {
   return {actor,other,target,world,source};
 }
 
+test("replacement maps preparation to fresh spell IDs and restores the snapshot on failed slot writes",async()=>{
+  const {actor,target,world}=setup();
+  const packet={...raw,identity:{class:"Witch"},equipment:[],skills:{},spells:["Bolt"],slots:[0,2],
+    memorized:{tradition:"primal",standard:[[],[1,1]]}};
+  const incoming=()=>{
+    const p=parse(packet);
+    p.matched=p.entries.map(e=>({...e,uuid:e.name,source:{type:e.kind,name:e.name,system:{}}}));
+    return p;
+  };
+  let seq=0, fail=false;
+  actor.createEmbeddedDocuments=async (_, [data])=>{
+    const item={...structuredClone(data),id:"fresh"+(++seq)};
+    actor.source.items.push(item);
+    return [{...item,update:async patch=>{
+      if (fail) return null;
+      item.system.slots.slot1.prepared=patch["system.slots.slot1.prepared"];
+      return item;
+    }}];
+  };
+  await replace(incoming(),target,world);
+  const first=actor.toObject();
+  await replace(incoming(),{actor,snapshot:JSON.stringify(first)},world);
+  const second=actor.toObject();
+  const [,group,spell]=second.items;
+  assert.equal(second.items.length,3);
+  assert.notEqual(spell.id,first.items[2].id);
+  assert.equal(group.system.tradition.value,"primal");
+  assert.deepEqual(group.system.slots.slot1.prepared.map(row=>row.id),[spell.id,spell.id]);
+  fail=true;
+  await assert.rejects(replace(incoming(),{actor,snapshot:JSON.stringify(second)},world),/восстановлен/);
+  assert.deepEqual(actor.toObject(),second);
+});
+
 test("replacement writes a formula book separately from inventory",async()=>{
   const {actor,target,world}=setup();
   const book={formulas:[{uuid:"Compendium.Test.Sample"}]};
