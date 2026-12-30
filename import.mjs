@@ -213,6 +213,31 @@ function follower(raw, level) {
 const preparedClasses = {Wizard:"arcane", Magus:"arcane", Cleric:"divine", Druid:"primal",
   Animist:"divine", Necromancer:"occult", Witch:"arcane"};
 const preparationNames = {standard:"Spells", school:"School", divineFont:"Divine Font", battleFont:"Battle Font"};
+const spontaneousClasses = ["Bard","Oracle","Psychic","Sorcerer","Summoner"];
+const spontaneousSources = [...spontaneousClasses,"Apparition","Beast Gunner","Gelid Shard","Halcyon Speaker","Rivethun Involutionist"];
+
+function parseSpontaneous(raw, cls, slots, spellCount) {
+  if (raw === undefined) return [];
+  const seen = new Set();
+  return list(raw,spontaneousSources.length).map(group=>{
+    const source = group?.source;
+    check(spontaneousSources.includes(source) && !seen.has(source));
+    seen.add(source);
+    check(source!=="Apparition" || cls==="Animist");
+    const primary = source===cls;
+    const maxima = list(group.slots,11).map(n=>integer(n,0,20));
+    check(maxima.slice(1).some(Boolean));
+    if (primary) check(spontaneousClasses.includes(cls) && maxima.length===slots.length && maxima.every((n,i)=>n===slots[i]));
+    const spent = list(group.spent,11);
+    check(spent.length===maxima.length);
+    const values = maxima.map((max,i)=>max-integer(spent[i],0,i ? max : 0));
+    const spells = list(group.spells,primary ? 0 : 150).map(n=>integer(n,1,spellCount));
+    check(new Set(spells).size===spells.length);
+    const {tradition,ability} = group;
+    check(["arcane","divine","occult","primal"].includes(tradition) && ["int","wis","cha"].includes(ability));
+    return {source,primary,maxima,values,spells,tradition,ability};
+  });
+}
 
 // Each position references the one-based spell list, never a document ID.
 function parseMemorized(raw, cls, slots, spellCount) {
@@ -367,8 +392,9 @@ export function parse(raw) {
   const formulas = [...new Set(list(raw.formulas ?? [], 4096).map(v=>text(v)))];
   const slots = list(raw.slots ?? [], 11).map(v => integer(v, 0, 99));
   const memorized = parseMemorized(raw.memorized,raw.identity?.class,slots,raw.spells.length);
+  const spontaneous = parseSpontaneous(raw.spontaneous,raw.identity?.class,slots,raw.spells.length);
   return {id:raw.id, name, revision:integer(raw.revision, 1, 2**31), system, entries, review, languages, slots, choices, formulas,
-    memorized,
+    memorized, spontaneous,
     legacySlots:raw.featSlots === undefined && raw.featDetails === undefined, followers, animals, construct, eidolon, familiar:parseFamiliar(raw.familiar, name),
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
@@ -612,6 +638,7 @@ export async function resolve(data, collection, languages = {}) {
   const sources = new Map(), matched = [];
   const spent = data.memorized?.groups.some(g=>g.expended.some(row=>row.includes(true)));
   const review = data.review.filter(line=>(!data.familiar || !line.startsWith("Фамильяр · ")) &&
+    (!data.spontaneous.length || !line.startsWith("Спонтанные ячейки · ")) &&
     (!data.memorized || !line.startsWith("Подготовлено · ")) &&
     (!spent || !line.startsWith("Потрачено · ")) &&
     (!data.formulas.length || !line.startsWith("Формулы · ")) &&
@@ -732,14 +759,22 @@ export async function resolve(data, collection, languages = {}) {
     items:data.familiar.abilities.map(a => familiarItem(a, sources, review))};
   const memorized = data.memorized && structuredClone(data.memorized);
   const preparationSummary = resolvePreparation({...data,memorized},matched,review);
-  return {...data, memorized, matched, review, familiar, gearSummary, preparationSummary, formulaSummary:[...book.values()]};
+  const slotSummary = data.spontaneous.flatMap(g=>g.maxima.flatMap((max,rank)=>
+    rank && max ? [g.source+" · Ранг "+rank+" · осталось "+g.values[rank]+" из "+max] : []));
+  return {...data, memorized, matched, review, familiar, gearSummary, preparationSummary, slotSummary, formulaSummary:[...book.values()]};
 }
 
-function casting(plan, focus) {
+function casting(plan, focus, pool) {
+  if (pool) {
+    const slots = Object.fromEntries(pool.maxima.map((max,i)=>["slot"+i,{max,value:pool.values[i],prepared:[]}]));
+    return {name:"foxLab · "+(pool.primary?"Spells":pool.source),type:"spellcastingEntry",system:{
+      ability:{value:pool.ability},tradition:{value:pool.tradition},prepared:{value:"spontaneous"},slots
+    }};
+  }
   const cls = plan.entries.find(e => e.kind === "class")?.name;
   const tradition = plan.memorized?.tradition || ({Cleric:"divine", Oracle:"divine", Champion:"divine", Druid:"primal",
     Ranger:"primal", Bard:"occult", Psychic:"occult", Monk:"divine"})[cls] || "arcane";
-  const spontaneous = ["Bard","Oracle","Psychic","Sorcerer","Summoner"].includes(cls);
+  const spontaneous = spontaneousClasses.includes(cls);
   const category = focus ? "focus" : spontaneous ? "spontaneous" : "prepared";
   const ability = plan.memorized ? (["Cleric","Druid","Animist"].includes(cls) ? "wis" : "int")
     : plan.system.details.keyability?.value || "int";
@@ -902,17 +937,22 @@ function inventoryOrder(matched) {
   return ordered;
 }
 
-async function populatePrepared(actor, plan, review, strict) {
+async function populateSpellGroups(actor, plan, review, strict) {
   // A spell belongs to one PF2e spellcasting entry. Reuse its embedded ID
   // across slots and heightened ranks, but never across different entries.
   const spells = plan.matched.filter(e=>e.spellNumber && !isFocus(e));
-  const groups = plan.memorized.groups.map(group=>({...group,used:new Set(group.ranks.flat())}));
-  const special = new Set(groups.slice(1).flatMap(g=>[...g.used]));
-  for (const {key,name,ranks,expended,used} of groups) {
-    const source = casting(plan,false);
-    source.name = "foxLab · "+name;
-    source.system.slots = Object.fromEntries(ranks.map((row,rank)=>["slot"+rank,
-      {max:row.length,value:row.length,prepared:[]}]));
+  const groups = (plan.memorized?.groups??[]).map(g=>({...g,primary:g.key==="standard",used:new Set(g.ranks.flat())}));
+  for (const pool of plan.spontaneous) {
+    groups.push({pool,name:pool.source,primary:pool.primary,used:new Set(pool.spells)});
+  }
+  const special = new Set(groups.filter(g=>!g.primary).flatMap(g=>[...g.used]));
+  for (const {pool,primary,name,ranks,expended,used} of groups) {
+    const source = casting(plan,false,pool);
+    if (!pool) {
+      source.name = "foxLab · "+name;
+      source.system.slots = Object.fromEntries(ranks.map((row,rank)=>["slot"+rank,
+        {max:row.length,value:row.length,prepared:[]}]));
+    }
     let group;
     try {
       [group] = await actor.createEmbeddedDocuments("Item",[source]);
@@ -925,7 +965,7 @@ async function populatePrepared(actor, plan, review, strict) {
     const ids = new Map(), bySource = new Map();
     for (const entry of spells) {
       const n = entry.spellNumber;
-      if (!used.has(n) && (key!=="standard" || special.has(n))) continue;
+      if (!used.has(n) && (!primary || special.has(n))) continue;
       try {
         if (!bySource.has(entry.uuid)) {
           const spell = structuredClone(entry.source);
@@ -941,6 +981,7 @@ async function populatePrepared(actor, plan, review, strict) {
         review.push("Не удалось добавить · "+name+" · "+entry.name);
       }
     }
+    if (pool) continue;
     const changes = {};
     for (const [rank,row] of ranks.entries()) {
       if (!row.some(n=>ids.has(n))) continue;
@@ -960,11 +1001,13 @@ async function populatePrepared(actor, plan, review, strict) {
 
 async function populate(actor, plan, strict) {
   const review = [...plan.review], castingIds = new Map();
+  const routed = new Set(plan.spontaneous.flatMap(g=>g.spells));
+  const primary = plan.spontaneous.some(g=>g.primary);
   const containers=new Map();
   // Let the system grant its own features before adding the next selection.
   for (const entry of inventoryOrder(plan.matched)) {
     if (entry.nested) continue;
-    if (plan.memorized && entry.spellNumber && !isFocus(entry)) continue;
+    if (entry.spellNumber && !isFocus(entry) && (plan.memorized || primary || routed.has(entry.spellNumber))) continue;
     try {
       const repeat = entry.kind==="feat" && ["skill mastery","skill mastery rogue","skill mastery investigator","additional follower","additional companion","specialized companion","specialized beastmaster companion",
         "specialized spirit companion","specialized megafauna companion","specialized companion druid","specialized companion ranger"].includes(normalize(entry.name)) &&
@@ -1050,7 +1093,7 @@ async function populate(actor, plan, strict) {
       review.push("Не удалось добавить · " + entry.name);
     }
   }
-  if (plan.memorized) await populatePrepared(actor,plan,review,strict);
+  if (plan.memorized || plan.spontaneous.length) await populateSpellGroups(actor,plan,review,strict);
   try {
     const hp = actor.system.attributes?.hp?.max;
     if (hp > 0) await actor.update({"system.attributes.hp.value":hp});
