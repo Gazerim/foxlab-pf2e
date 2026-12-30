@@ -449,14 +449,36 @@ test("memorized slots preserve gaps, repeats, heightening, school and innate cop
   assert.ok(review.some(line=>line.includes("вручную · School")));
 });
 
+test("expended slots are independent across copies, ranks and groups",async()=>{
+  const third={group:"standard",rank:1,slot:3};
+  const packet=expended=>({...preparedPacket,review:["Потрачено · old","keep"],
+    memorized:{...preparedPacket.memorized,expended}});
+  const plan=await resolve(parse(packet([third,{group:"school",rank:2,slot:1}])),magicPacks);
+  assert.deepEqual(plan.preparationSummary.filter(s=>s.endsWith("потрачено")),
+    ["Spells · Ранг 1 · 3 · Bolt · потрачено","School · Ранг 2 · 1 · Ray · потрачено"]);
+  assert.ok(!plan.review.includes("Потрачено · old") && plan.review.includes("keep"));
+  const {actor}=await create(plan,{create:async()=>spellActor()});
+  const spent=(name,rank)=>actor.items.find(i=>i.name==="foxLab · "+name)
+    .system.slots["slot"+rank].prepared.map(s=>s.expended);
+  assert.deepEqual(spent("Spells",1),[false,false,true]);
+  assert.deepEqual(spent("Spells",2),[false]);
+  assert.deepEqual(spent("School",1),[false]);
+  assert.deepEqual(spent("School",2),[true]);
+  for (const bad of [null,{},[null],[third,third],[{...third,group:"battleFont"}],
+    [{...third,rank:0,slot:1}],[{...third,rank:3}],[{...third,slot:2}],
+    ...[0,4,1.5,"1",false].map(slot=>[{...third,slot}])]) assert.throws(()=>parse(packet(bad)));
+});
+
 test("missing, ambiguous, focus, cantrip and over-rank matches leave only those slots empty",async()=>{
-  const data=parse({...preparedPacket,slots:[1,6],memorized:{standard:[[2],[5,6,4,1,3,2]]}});
+  const data=parse({...preparedPacket,slots:[1,6],memorized:{standard:[[2],[5,6,4,1,3,2]],
+    expended:[{group:"standard",rank:1,slot:1}]}});
   const plan=await resolve(data,magicPacks);
   assert.equal(plan.review.filter(s=>s.startsWith("Ячейка останется пустой")).length,6);
   assert.equal(plan.preparationSummary.length,1);
   const {actor}=await create(plan,{create:async()=>spellActor()});
   const slots=actor.items.find(i=>i.name==="foxLab · Spells").system.slots;
   assert.deepEqual(slots.slot1.prepared.map(p=>p.id),[null,null,null,null,null,actor.items.find(i=>i.name==="Bolt").id]);
+  assert.equal(slots.slot1.prepared[0].expended,false);
   const missing=await resolve(data,new Map());
   assert.equal(missing.preparationSummary.length,0);
   assert.equal(missing.review.filter(s=>s.startsWith("Ячейка останется пустой")).length,7);
@@ -465,12 +487,13 @@ test("missing, ambiguous, focus, cantrip and over-rank matches leave only those 
 test("font groups, empty preparations, old packets and invalid spell references",async()=>{
   for (const key of ["divineFont","battleFont"]) {
     const data=parse({...preparedPacket,identity:{class:"Cleric"},slots:[1,3],
-      memorized:{standard:[[null],[null]],[key]:[[],[2,2]]}});
+      memorized:{standard:[[null],[null]],[key]:[[],[2,2]],expended:[{group:key,rank:1,slot:1}]}});
     const {actor}=await create(await resolve(data,magicPacks),{create:async()=>spellActor()});
     const font=actor.items.find(i=>i.name.endsWith(" Font"));
     assert.equal(font.system.tradition.value,"divine");
     assert.equal(font.system.ability.value,"wis");
     assert.equal(font.system.slots.slot1.prepared.length,2);
+    assert.deepEqual(font.system.slots.slot1.prepared.map(p=>p.expended),[true,false]);
     assert.equal(font.system.slots.slot1.prepared[0].id,font.system.slots.slot1.prepared[1].id);
   }
   const old=await resolve(parse({...preparedPacket,memorized:undefined}),magicPacks);

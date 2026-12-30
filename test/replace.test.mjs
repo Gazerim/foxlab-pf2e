@@ -83,6 +83,7 @@ test("replacement maps preparation to fresh spell IDs and restores the snapshot 
   };
   await replace(incoming(),target,world);
   const first=actor.toObject();
+  packet.memorized.expended=[{group:"standard",rank:1,slot:2}];
   await replace(incoming(),{actor,snapshot:JSON.stringify(first)},world);
   const second=actor.toObject();
   const [,group,spell]=second.items;
@@ -90,9 +91,14 @@ test("replacement maps preparation to fresh spell IDs and restores the snapshot 
   assert.notEqual(spell.id,first.items[2].id);
   assert.equal(group.system.tradition.value,"primal");
   assert.deepEqual(group.system.slots.slot1.prepared.map(row=>row.id),[spell.id,spell.id]);
+  assert.deepEqual(group.system.slots.slot1.prepared.map(row=>row.expended),[false,true]);
+  delete packet.memorized.expended;
   fail=true;
   await assert.rejects(replace(incoming(),{actor,snapshot:JSON.stringify(second)},world),/восстановлен/);
   assert.deepEqual(actor.toObject(),second);
+  fail=false;
+  await replace(incoming(),{actor,snapshot:JSON.stringify(second)},world);
+  assert.deepEqual(actor.toObject().items[1].system.slots.slot1.prepared.map(row=>row.expended),[false,false]);
 });
 
 test("replacement writes a formula book separately from inventory",async()=>{
