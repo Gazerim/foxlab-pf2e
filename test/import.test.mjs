@@ -624,6 +624,36 @@ test("innate spells retain their item, tradition and daily uses even when a spel
   assert.ok(!(await resolve(parse(packet),packs)).matched.some(e=>e.innate));
 });
 
+test("daily innate uses are independent per grant, including empty and shared spells",async()=>{
+  const packs=new Map([
+    ["pf2e.spells-srd",pack(["spell","Darkness",{level:{value:2}}])],
+    ["pf2e.feats-srd",pack(["feat","Shadow Gift",{}])],
+    ["pf2e.equipment-srd",pack(["equipment","Charm",{}])]
+  ]);
+  const grant={tradition:"occult",rank:2,uses:2};
+  const packet={...raw,identity:{},feats:["Shadow Gift"],skills:{},copper:0,spells:["Darkness"],
+    equipment:[1,2].map(()=>({name:"Charm",quantity:1,equipped:true})),
+    itemSpells:[1,2].map(item=>({...grant,item,name:"Darkness",remaining:item-1})),
+    featSpells:[{...grant,feat:1,spell:1,remaining:0}]};
+  const plan=await resolve(parse(packet),packs);
+  const actor={items:[],system:{},async createEmbeddedDocuments(_,ss){
+    return ss.map(s=>{const doc={...s,id:String(this.items.length)};
+      this.items.push(doc);return doc});
+  }};
+  await create(plan,{create:async()=>actor});
+  const spells=actor.items.filter(i=>i.type==="spell").map(i=>i.system.location);
+  assert.deepEqual(spells.map(s=>s.uses),[0,1,0].map(value=>({value,max:2})));
+  assert.equal(new Set(spells.map(s=>s.value)).size,3);
+  packet.featSpells[0].shared=true;
+  assert.equal((await resolve(parse(packet),packs)).matched.filter(e=>e.kind==="spell").length,4);
+  for (const bad of [{remaining:-1},{remaining:3},{remaining:"0"},{remaining:null},{remaining:0.5},{uses:0}])
+    assert.throws(()=>parse({...packet,itemSpells:[{...packet.itemSpells[0],...bad}]}));
+  for (const bad of [{feat:0},{spell:2},{shared:1},{remaining:3}])
+    assert.throws(()=>parse({...packet,featSpells:[{...packet.featSpells[0],...bad}]}));
+  packs.delete("pf2e.feats-srd");
+  assert.ok(!(await resolve(parse(packet),packs)).matched.some(e=>e.innate?.feat));
+});
+
 test("old files use the first available compatible slot and keep the system's prompts",async()=>{
   const plan = await resolve(parse({...raw,identity:{ancestry:"Awakened Animal"},
     feats:["Quick Jump","Scurry! (Awakened Animal)"],spells:[],skills:{},equipment:[],copper:0}),fullPacks());

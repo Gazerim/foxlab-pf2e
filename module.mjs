@@ -253,7 +253,9 @@ async function preview(raw, target = null) {
       }
     }
     details(box, "Найдено", plan.matched.map(e => e.source.name + (e.quantity > 1 ? " × " + e.quantity : "") +
-      (e.innate ? " · Innate · " + e.innate.origin : e.slot?.group === "archetype" ? " · Free Archetype " + e.slot.level : "")));
+      (e.innate ? " · Innate · " + e.innate.origin + " · " +
+        (e.innate.uses ? e.innate.remaining + " / " + e.innate.uses : "At will")
+        : e.slot?.group === "archetype" ? " · Free Archetype " + e.slot.level : "")));
     details(box, "Руны и связи снаряжения", plan.gearSummary);
     details(box, "Книга формул", plan.formulaSummary);
     details(box, "Подготовленные заклинания", plan.preparationSummary);
