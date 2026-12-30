@@ -62,6 +62,33 @@ function setup() {
   return {actor,other,target,world,source};
 }
 
+test("replacing Focus Points uses the new value and restores the snapshot on update failure",async()=>{
+  const {actor,target,world}=setup();
+  const update=actor.update.bind(actor);
+  let fail=false;
+  actor.update=async (patch,opts)=>{
+    if ("system.resources.focus.value" in patch) {
+      if (fail) return null;
+      actor.system.resources.focus.value=patch["system.resources.focus.value"];
+      return actor;
+    }
+    const result=await update(patch,opts);
+    actor.system.resources??={focus:{max:3,value:3}};
+    return result;
+  };
+  const incoming=value=>({...plan(),focusPoints:{max:3,value}});
+  await replace(incoming(0),target,world);
+  assert.equal(actor.system.resources.focus.value,0);
+  const before=actor.toObject();
+  const again={actor,snapshot:JSON.stringify(before)};
+  fail=true;
+  await assert.rejects(replace(incoming(2),again,world),/восстановлен/);
+  assert.deepEqual(actor.toObject(),before);
+  fail=false;
+  await replace(incoming(3),again,world);
+  assert.deepEqual(actor.system.resources.focus,{max:3,value:3});
+});
+
 test("replacement applies spent and restored spontaneous slots and rolls back a failed write",async()=>{
   const {actor,target,world}=setup();
   const incoming=spent=>{
