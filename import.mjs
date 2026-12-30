@@ -393,8 +393,13 @@ export function parse(raw) {
   const slots = list(raw.slots ?? [], 11).map(v => integer(v, 0, 99));
   const memorized = parseMemorized(raw.memorized,raw.identity?.class,slots,raw.spells.length);
   const spontaneous = parseSpontaneous(raw.spontaneous,raw.identity?.class,slots,raw.spells.length);
+  let focusPoints = null;
+  if (raw.focusPoints !== undefined) {
+    const max = integer(raw.focusPoints?.max,1,3);
+    focusPoints = {max,value:integer(raw.focusPoints.value,0,max)};
+  }
   return {id:raw.id, name, revision:integer(raw.revision, 1, 2**31), system, entries, review, languages, slots, choices, formulas,
-    memorized, spontaneous,
+    memorized, spontaneous, focusPoints,
     legacySlots:raw.featSlots === undefined && raw.featDetails === undefined, followers, animals, construct, eidolon, familiar:parseFamiliar(raw.familiar, name),
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
@@ -638,6 +643,7 @@ export async function resolve(data, collection, languages = {}) {
   const sources = new Map(), matched = [];
   const spent = data.memorized?.groups.some(g=>g.expended.some(row=>row.includes(true)));
   const review = data.review.filter(line=>(!data.familiar || !line.startsWith("Фамильяр · ")) &&
+    (!data.focusPoints || !line.startsWith("Focus Points · ")) &&
     (!data.spontaneous.length || !line.startsWith("Спонтанные ячейки · ")) &&
     (!data.memorized || !line.startsWith("Подготовлено · ")) &&
     (!spent || !line.startsWith("Потрачено · ")) &&
@@ -1094,6 +1100,24 @@ async function populate(actor, plan, strict) {
     }
   }
   if (plan.memorized || plan.spontaneous.length) await populateSpellGroups(actor,plan,review,strict);
+  // PF2e derives the pool from the imported rules and spells. Only set the
+  // current value, after creating all embedded documents.
+  if (plan.focusPoints) {
+    const {value,max} = plan.focusPoints;
+    const capacity = actor.system.resources?.focus?.max ?? 0;
+    if (capacity !== max) {
+      review.push(`Focus Points · в foxLab ${value} / ${max}, максимум в PF2e ${capacity}. Проверьте заклинания и способности.`);
+    }
+    if (capacity > 0) {
+      const current = Math.min(value,capacity);
+      try {
+        if (!await actor.update({"system.resources.focus.value":current})) throw Error();
+      } catch {
+        if (strict) throw Error("Не удалось обновить Focus Points.");
+        review.push("Укажите Focus Points вручную · "+current+" / "+capacity);
+      }
+    }
+  }
   try {
     const hp = actor.system.attributes?.hp?.max;
     if (hp > 0) await actor.update({"system.attributes.hp.value":hp});

@@ -475,6 +475,42 @@ test("spontaneous pools validate sources, maxima, ranks, uses and spell position
   }
 });
 
+test("Focus Points apply after the spells, including zero, without overriding the PF2e maximum", async()=>{
+  const packet=focusPoints=>({...preparedPacket,focusPoints,review:["Focus Points · 0 / 2","keep"]});
+  for (const bad of [null,{},[],{max:0,value:0},{max:4,value:1},{max:2.5,value:2},
+    ...[-1,3,"1",false,1.5].map(value=>({max:2,value}))]) assert.throws(()=>parse(packet(bad)));
+  for (const value of [0,1,2]) {
+    const plan=await resolve(parse(packet({max:2,value})),magicPacks);
+    assert.ok(plan.review.includes("keep") && !plan.review.includes("Focus Points · 0 / 2"));
+    const actor=spellActor();
+    actor.system.resources={focus:{max:2,value:2}};
+    const writes=[];
+    actor.update=async patch=>{
+      writes.push({patch,spells:actor.items.some(i=>i.name==="Focus")});
+      return actor;
+    };
+    await create(plan,{create:async()=>actor});
+    assert.deepEqual(writes,[{patch:{"system.resources.focus.value":value},spells:true}]);
+  }
+  const plan=await resolve(parse(packet({max:2,value:2})),new Map());
+  const actor=spellActor();
+  const createActor={create:async()=>actor};
+  const missing=await create(plan,createActor);
+  assert.ok(missing.review.some(s=>s.includes("максимум в PF2e 0")));
+  actor.system.resources={focus:{max:1}};
+  let last;
+  actor.update=async fields=>{last=fields; return actor};
+  const mismatch=await create(plan,createActor);
+  assert.deepEqual(last,{"system.resources.focus.value":1});
+  assert.ok(mismatch.review.some(s=>s.includes("максимум в PF2e 1")));
+  actor.update=async()=>null;
+  assert.ok((await create(plan,createActor)).review.some(s=>s.includes("Focus Points вручную")));
+  const old=await resolve(parse(packet(undefined)),new Map());
+  assert.equal(old.focusPoints,null);
+  assert.ok(old.review.includes("Focus Points · 0 / 2"));
+  assert.ok(!(await create(old,createActor)).review.some(s=>s.includes("Focus Points вручную")));
+});
+
 test("memorized slots preserve gaps, repeats, heightening, school and innate copies",async()=>{
   const plan=await resolve(parse(preparedPacket),magicPacks);
   assert.equal(plan.preparationSummary.length,6);
