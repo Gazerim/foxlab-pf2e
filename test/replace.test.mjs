@@ -62,6 +62,16 @@ function setup() {
   return {actor,other,target,world,source};
 }
 
+test("replacement preserves an exhausted innate spell",async()=>{
+  const {actor,target,world}=setup();
+  const data=parse({...raw,equipment:[{name:"Charm",quantity:1,equipped:true}],
+    itemSpells:[{name:"Darkness",item:1,rank:2,tradition:"occult",uses:2,remaining:0}]});
+  data.matched=data.entries.map(e=>({...e,source:{type:e.kind,name:e.name,system:{}}}));
+  data.matched.find(e=>e.innate).innate.origin="Charm";
+  await replace(data,target,world);
+  assert.deepEqual(actor.source.items.find(i=>i.type==="spell").system.location.uses,{max:2,value:0});
+});
+
 test("replacing Focus Points uses the new value and restores the snapshot on update failure",async()=>{
   const {actor,target,world}=setup();
   const update=actor.update.bind(actor);

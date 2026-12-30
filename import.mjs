@@ -305,7 +305,7 @@ export function parse(raw) {
   if (raw.featSlots !== undefined) check(list(raw.featSlots).length === feats.length);
   if (raw.featDetails !== undefined) check(list(raw.featDetails).length === feats.length);
   for (const [i, label] of feats.entries()) {
-    const feat = {kind:"feat", name:text(label)};
+    const feat = {kind:"feat", name:text(label), featNumber:i+1};
     const slot = raw.featSlots?.[i];
     if (slot != null) {
       check(groups.includes(slot.group));
@@ -350,14 +350,26 @@ export function parse(raw) {
     entries.push(entry);
   }
   const purchases=entries.filter(e=>e.slotNumber);
+  function innate(spell, origin, name) {
+    const tradition = spell.tradition;
+    check(["arcane","divine","occult","primal"].includes(tradition));
+    const uses = integer(spell.uses,origin.item ? 0 : 1,99);
+    check(uses > 0 || spell.remaining === undefined);
+    const remaining = spell.remaining === undefined ? uses : integer(spell.remaining,0,uses);
+    entries.push({kind:"spell", name, innate:{...origin, tradition, rank:integer(spell.rank,1,10), uses, remaining}});
+  }
   for (const spell of list(raw.itemSpells ?? [], 200)) {
     const origin = purchases[integer(spell.item, 1, purchases.length)-1];
     check(origin.equipped && !origin.stowedIn);
-    const tradition = spell.tradition;
-    check(["arcane","divine","occult","primal"].includes(tradition));
-    entries.push({kind:"spell", name:text(spell.name), innate:{
-      item:origin.slotNumber, tradition, rank:integer(spell.rank,1,10), uses:integer(spell.uses,0,99)
-    }});
+    innate(spell,{item:origin.slotNumber},text(spell.name));
+  }
+  // Keep the original numbered list for slot references and older readers.
+  const numbered = entries.filter(e=>e.spellNumber);
+  for (const spell of list(raw.featSpells ?? [], 200)) {
+    const base = numbered[integer(spell.spell,1,numbered.length)-1];
+    check(spell.shared === undefined || typeof spell.shared === "boolean");
+    if (!spell.shared) base.innateOnly = true;
+    innate(spell,{feat:integer(spell.feat,1,feats.length)},base.name);
   }
   parseGear(purchases,raw.review);
   for (const item of purchases) {
@@ -648,7 +660,8 @@ export async function resolve(data, collection, languages = {}) {
     (!data.memorized || !line.startsWith("Подготовлено · ")) &&
     (!spent || !line.startsWith("Потрачено · ")) &&
     (!data.formulas.length || !line.startsWith("Формулы · ")) &&
-    (!line.startsWith("Врождённые заклинания предметов · ") || !data.entries.some(e=>e.innate)));
+    (!line.startsWith("Остаток врождённых заклинаний · ") || !data.entries.some(e=>e.innate?.uses)) &&
+    (!line.startsWith("Врождённые заклинания предметов · ") || !data.entries.some(e=>e.innate?.item)));
   const known = new Set(Object.keys(languages));
   const learned = [];
   for (const name of data.languages) {
@@ -715,6 +728,7 @@ export async function resolve(data, collection, languages = {}) {
   }
   if (book.size) data.system.crafting = {formulas:[...book.keys()].map(uuid=>({uuid}))};
   for (const entry of data.entries) {
+    if (entry.innateOnly) continue;
     if (entry.kind === "lore") {
       matched.push({...entry, source:{type:"lore", name:entry.name, system:{proficient:{value:entry.rank}}}});
       continue;
@@ -730,9 +744,10 @@ export async function resolve(data, collection, languages = {}) {
     }
     const source = itemSource(doc);
     if (entry.innate) {
-      const origin = matched.find(e=>e.slotNumber === entry.innate.item);
+      const {item,feat} = entry.innate;
+      const origin = matched.find(e=>item ? e.slotNumber === item : e.featNumber === feat);
       const traits = source.system.traits?.value ?? [];
-      if (!origin || (origin.source.system.traits?.value?.includes("invested") && !origin.invested)
+      if (!origin || traits.includes("focus") || (item && origin.source.system.traits?.value?.includes("invested") && !origin.invested)
           || traits.includes("cantrip") !== (entry.innate.uses === 0)
           || (source.system.level?.value ?? 1) > entry.innate.rank) {
         review.push("Проверьте врождённое заклинание · " + entry.name);
@@ -1032,8 +1047,8 @@ async function populate(actor, plan, strict) {
         if (["tiny", "lg", "huge", "grg"].includes(size)) entry.source.system.size = size;
       }
       if (entry.innate) {
-        const {item,tradition,rank,uses,origin} = entry.innate;
-        const key = item + ":" + tradition;
+        const {item,feat,tradition,rank,uses,remaining,origin} = entry.innate;
+        const key = (item ? "item"+item : "feat"+feat) + ":" + tradition;
         if (!castingIds.has(key)) {
           const [group] = await actor.createEmbeddedDocuments("Item", [{
             name:origin+" · Innate", type:"spellcastingEntry", system:{
@@ -1044,7 +1059,7 @@ async function populate(actor, plan, strict) {
         }
         const autoRank = Math.ceil(plan.system.details.level.value/2);
         entry.source.system.location = {value:castingIds.get(key),
-          ...(uses ? {heightenedLevel:rank, uses:{value:uses,max:uses}} :
+          ...(uses ? {heightenedLevel:rank, uses:{value:remaining,max:uses}} :
             rank !== autoRank ? {autoHeightenLevel:rank} : {})};
       } else if (entry.kind === "spell") {
         const focus = isFocus(entry);
