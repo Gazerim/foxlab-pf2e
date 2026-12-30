@@ -243,9 +243,17 @@ function parseMemorized(raw, cls, slots, spellCount) {
       });
     });
     check(ranks.some(row=>row.length));
-    groups.push({key,name,ranks});
+    groups.push({key,name,ranks,expended:ranks.map(row=>row.map(()=>false))});
   }
   check(totals.every((count,i)=>count===slots[i]) && totals.reduce((a,b)=>a+b,0)<=80);
+  for (const entry of list(raw.expended === undefined ? [] : raw.expended,80)) {
+    const group = groups.find(g=>g.key===entry?.group);
+    check(group);
+    const rank = integer(entry.rank,1,group.ranks.length-1);
+    const index = integer(entry.slot,1,group.ranks[rank].length)-1;
+    check(group.ranks[rank][index] !== null && !group.expended[rank][index]);
+    group.expended[rank][index] = true;
+  }
   return {tradition,groups};
 }
 
@@ -593,7 +601,7 @@ function resolvePreparation(data, matched, review) {
         review.push("Ячейка останется пустой · "+title);
         return null;
       }
-      summary.push(title);
+      summary.push(group.expended[rank][i] ? title+" · потрачено" : title);
       return n;
     }));
   }
@@ -602,8 +610,10 @@ function resolvePreparation(data, matched, review) {
 
 export async function resolve(data, collection, languages = {}) {
   const sources = new Map(), matched = [];
+  const spent = data.memorized?.groups.some(g=>g.expended.some(row=>row.includes(true)));
   const review = data.review.filter(line=>(!data.familiar || !line.startsWith("Фамильяр · ")) &&
     (!data.memorized || !line.startsWith("Подготовлено · ")) &&
+    (!spent || !line.startsWith("Потрачено · ")) &&
     (!data.formulas.length || !line.startsWith("Формулы · ")) &&
     (!line.startsWith("Врождённые заклинания предметов · ") || !data.entries.some(e=>e.innate)));
   const known = new Set(Object.keys(languages));
@@ -898,7 +908,7 @@ async function populatePrepared(actor, plan, review, strict) {
   const spells = plan.matched.filter(e=>e.spellNumber && !isFocus(e));
   const groups = plan.memorized.groups.map(group=>({...group,used:new Set(group.ranks.flat())}));
   const special = new Set(groups.slice(1).flatMap(g=>[...g.used]));
-  for (const {key,name,ranks,used} of groups) {
+  for (const {key,name,ranks,expended,used} of groups) {
     const source = casting(plan,false);
     source.name = "foxLab · "+name;
     source.system.slots = Object.fromEntries(ranks.map((row,rank)=>["slot"+rank,
@@ -934,7 +944,9 @@ async function populatePrepared(actor, plan, review, strict) {
     const changes = {};
     for (const [rank,row] of ranks.entries()) {
       if (!row.some(n=>ids.has(n))) continue;
-      changes["system.slots.slot"+rank+".prepared"] = row.map(n=>({id:ids.get(n)??null,expended:false}));
+      changes["system.slots.slot"+rank+".prepared"] = row.map((n,i)=>({
+        id:ids.get(n)??null, expended:ids.has(n) && expended[rank][i]
+      }));
     }
     if (!Object.keys(changes).length) continue;
     try {
