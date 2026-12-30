@@ -210,6 +210,45 @@ function follower(raw, level) {
 
 // Never spread incoming data into a Foundry document. Only installed PF2e
 // packs supply rule elements. NPC strikes and skills use local templates.
+const preparedClasses = {Wizard:"arcane", Magus:"arcane", Cleric:"divine", Druid:"primal",
+  Animist:"divine", Necromancer:"occult", Witch:"arcane"};
+const preparationNames = {standard:"Spells", school:"School", divineFont:"Divine Font", battleFont:"Battle Font"};
+
+// Each position references the one-based spell list, never a document ID.
+function parseMemorized(raw, cls, slots, spellCount) {
+  if (raw === undefined) return null;
+  check(raw && typeof raw === "object" && !Array.isArray(raw) && Object.hasOwn(preparedClasses, cls));
+  const tradition = raw.tradition ?? preparedClasses[cls];
+  check(["arcane","divine","occult","primal"].includes(tradition));
+  check(raw.school === undefined || cls === "Wizard");
+  check((raw.divineFont === undefined && raw.battleFont === undefined) ||
+    (cls === "Cleric" && (raw.divineFont === undefined || raw.battleFont === undefined)));
+  const groups = [], totals = slots.map(()=>0);
+  const cantrips = new Set();
+  for (const [key,name] of Object.entries(preparationNames)) {
+    if (key !== "standard" && raw[key] === undefined) continue;
+    const ranks = list(raw[key],11).map((row,rank) => {
+      check(rank < slots.length);
+      const values = list(row,key === "school" ? 1 : key === "standard" ? 20 : 6);
+      if (key.endsWith("Font")) check(!values.length || rank > 0);
+      totals[rank] += values.length;
+      return values.map(n => {
+        if (n === null) return null;
+        integer(n,1,spellCount);
+        if (!rank) {
+          check(!cantrips.has(n));
+          cantrips.add(n);
+        }
+        return n;
+      });
+    });
+    check(ranks.some(row=>row.length));
+    groups.push({key,name,ranks});
+  }
+  check(totals.every((count,i)=>count===slots[i]) && totals.reduce((a,b)=>a+b,0)<=80);
+  return {tradition,groups};
+}
+
 export function parse(raw) {
   check(raw?.format === "foxlab-pf2e/1" && typeof raw.id === "string" &&
     /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(raw.id));
@@ -255,7 +294,7 @@ export function parse(raw) {
     }
     entries.push(feat);
   }
-  for (const label of list(raw.spells)) entries.push({kind:"spell", name:text(label)});
+  for (const [i,label] of list(raw.spells).entries()) entries.push({kind:"spell", name:text(label),spellNumber:i+1});
   const choices = {};
   for (const field of ["animalSize", "animalAttack", "aquatic", "rogueSkill", "rogueSkillFeat",
                        "basicTrickery", "captainSkill", "captainFeat", ...minds.map(([key]) => key)]) {
@@ -319,7 +358,9 @@ export function parse(raw) {
   const languages = list(raw.languages ?? [], 100).map(v => text(v));
   const formulas = [...new Set(list(raw.formulas ?? [], 4096).map(v=>text(v)))];
   const slots = list(raw.slots ?? [], 11).map(v => integer(v, 0, 99));
+  const memorized = parseMemorized(raw.memorized,raw.identity?.class,slots,raw.spells.length);
   return {id:raw.id, name, revision:integer(raw.revision, 1, 2**31), system, entries, review, languages, slots, choices, formulas,
+    memorized,
     legacySlots:raw.featSlots === undefined && raw.featDetails === undefined, followers, animals, construct, eidolon, familiar:parseFamiliar(raw.familiar, name),
     portrait:image(raw.art?.portrait, false), token:image(raw.art?.token, true)};
 }
@@ -531,9 +572,38 @@ function familiarItem(entry, sources, review) {
     description:{value:description ? "<p>"+description+"</p>" : ""},rules:[]}};
 }
 
+function isFocus(entry) {
+  const traits = entry.source.system.traits;
+  return !!(traits?.value?.includes("focus") || traits?.value?.includes("cantrip") && traits.traditions?.length===0);
+}
+
+function resolvePreparation(data, matched, review) {
+  const summary = [];
+  if (!data.memorized) return summary;
+  const spells = new Map(matched.filter(e=>e.spellNumber).map(e=>[e.spellNumber,e]));
+  const names = data.entries.filter(e=>e.spellNumber).map(e=>e.name);
+  for (const group of data.memorized.groups) {
+    group.ranks = group.ranks.map((row,rank)=>row.map((n,i)=>{
+      if (n === null) return null;
+      const entry = spells.get(n);
+      const title = group.name+" · "+(rank ? "Ранг "+rank : "Фокусы")+" · "+(i+1)+" · "+names[n-1];
+      const system = entry?.source.system;
+      const cantrip = !!system?.traits?.value?.includes("cantrip");
+      if (!entry || isFocus(entry) || system.ritual || cantrip !== (rank===0) || (rank && system.level?.value > rank)) {
+        review.push("Ячейка останется пустой · "+title);
+        return null;
+      }
+      summary.push(title);
+      return n;
+    }));
+  }
+  return summary;
+}
+
 export async function resolve(data, collection, languages = {}) {
   const sources = new Map(), matched = [];
   const review = data.review.filter(line=>(!data.familiar || !line.startsWith("Фамильяр · ")) &&
+    (!data.memorized || !line.startsWith("Подготовлено · ")) &&
     (!data.formulas.length || !line.startsWith("Формулы · ")) &&
     (!line.startsWith("Врождённые заклинания предметов · ") || !data.entries.some(e=>e.innate)));
   const known = new Set(Object.keys(languages));
@@ -650,19 +720,23 @@ export async function resolve(data, collection, languages = {}) {
   if (learned.length) data.system.details.languages = {value:learned};
   const familiar = data.familiar && {...data.familiar,
     items:data.familiar.abilities.map(a => familiarItem(a, sources, review))};
-  return {...data, matched, review, familiar, gearSummary, formulaSummary:[...book.values()]};
+  const memorized = data.memorized && structuredClone(data.memorized);
+  const preparationSummary = resolvePreparation({...data,memorized},matched,review);
+  return {...data, memorized, matched, review, familiar, gearSummary, preparationSummary, formulaSummary:[...book.values()]};
 }
 
 function casting(plan, focus) {
   const cls = plan.entries.find(e => e.kind === "class")?.name;
-  const tradition = ({Cleric:"divine", Oracle:"divine", Champion:"divine", Druid:"primal",
+  const tradition = plan.memorized?.tradition || ({Cleric:"divine", Oracle:"divine", Champion:"divine", Druid:"primal",
     Ranger:"primal", Bard:"occult", Psychic:"occult", Monk:"divine"})[cls] || "arcane";
   const spontaneous = ["Bard","Oracle","Psychic","Sorcerer","Summoner"].includes(cls);
   const category = focus ? "focus" : spontaneous ? "spontaneous" : "prepared";
+  const ability = plan.memorized ? (["Cleric","Druid","Animist"].includes(cls) ? "wis" : "int")
+    : plan.system.details.keyability?.value || "int";
   const slots = {};
   if (!focus) plan.slots.forEach((value,i) => { slots["slot"+i] = {max:value, value, prepared:[]}; });
   return {name:focus?"foxLab · Focus":"foxLab · Spells", type:"spellcastingEntry", system:{
-    ability:{value:plan.system.details.keyability?.value || "int"}, tradition:{value:tradition},
+    ability:{value:ability}, tradition:{value:tradition},
     prepared:{value:category}, slots
   }};
 }
@@ -818,12 +892,67 @@ function inventoryOrder(matched) {
   return ordered;
 }
 
+async function populatePrepared(actor, plan, review, strict) {
+  // A spell belongs to one PF2e spellcasting entry. Reuse its embedded ID
+  // across slots and heightened ranks, but never across different entries.
+  const spells = plan.matched.filter(e=>e.spellNumber && !isFocus(e));
+  const groups = plan.memorized.groups.map(group=>({...group,used:new Set(group.ranks.flat())}));
+  const special = new Set(groups.slice(1).flatMap(g=>[...g.used]));
+  for (const {key,name,ranks,used} of groups) {
+    const source = casting(plan,false);
+    source.name = "foxLab · "+name;
+    source.system.slots = Object.fromEntries(ranks.map((row,rank)=>["slot"+rank,
+      {max:row.length,value:row.length,prepared:[]}]));
+    let group;
+    try {
+      [group] = await actor.createEmbeddedDocuments("Item",[source]);
+      if (!group?.id) throw Error();
+    } catch {
+      if (strict) throw Error("Не удалось создать группу · "+name);
+      review.push("Не удалось создать группу · "+name);
+      continue;
+    }
+    const ids = new Map(), bySource = new Map();
+    for (const entry of spells) {
+      const n = entry.spellNumber;
+      if (!used.has(n) && (key!=="standard" || special.has(n))) continue;
+      try {
+        if (!bySource.has(entry.uuid)) {
+          const spell = structuredClone(entry.source);
+          spell.system.location = {value:group.id};
+          const added = await actor.createEmbeddedDocuments("Item",[spell]);
+          const doc = added.find(d=>d.type==="spell" && d.system.location?.value===group.id);
+          if (!doc?.id) throw Error();
+          bySource.set(entry.uuid,doc.id);
+        }
+        ids.set(n,bySource.get(entry.uuid));
+      } catch {
+        if (strict) throw Error("Не удалось добавить «"+entry.name+"».");
+        review.push("Не удалось добавить · "+name+" · "+entry.name);
+      }
+    }
+    const changes = {};
+    for (const [rank,row] of ranks.entries()) {
+      if (!row.some(n=>ids.has(n))) continue;
+      changes["system.slots.slot"+rank+".prepared"] = row.map(n=>({id:ids.get(n)??null,expended:false}));
+    }
+    if (!Object.keys(changes).length) continue;
+    try {
+      if (!await group.update(changes)) throw Error();
+    } catch {
+      if (strict) throw Error("Не удалось заполнить ячейки · "+name);
+      review.push("Заполните ячейки вручную · "+name);
+    }
+  }
+}
+
 async function populate(actor, plan, strict) {
   const review = [...plan.review], castingIds = new Map();
   const containers=new Map();
   // Let the system grant its own features before adding the next selection.
   for (const entry of inventoryOrder(plan.matched)) {
     if (entry.nested) continue;
+    if (plan.memorized && entry.spellNumber && !isFocus(entry)) continue;
     try {
       const repeat = entry.kind==="feat" && ["skill mastery","skill mastery rogue","skill mastery investigator","additional follower","additional companion","specialized companion","specialized beastmaster companion",
         "specialized spirit companion","specialized megafauna companion","specialized companion druid","specialized companion ranger"].includes(normalize(entry.name)) &&
@@ -857,7 +986,7 @@ async function populate(actor, plan, strict) {
           ...(uses ? {heightenedLevel:rank, uses:{value:uses,max:uses}} :
             rank !== autoRank ? {autoHeightenLevel:rank} : {})};
       } else if (entry.kind === "spell") {
-        const focus = !!entry.source.system.traits?.value?.includes("focus");
+        const focus = isFocus(entry);
         if (!castingIds.has(focus)) {
           const [group] = await actor.createEmbeddedDocuments("Item", [casting(plan, focus)]);
           castingIds.set(focus, group.id);
@@ -909,6 +1038,7 @@ async function populate(actor, plan, strict) {
       review.push("Не удалось добавить · " + entry.name);
     }
   }
+  if (plan.memorized) await populatePrepared(actor,plan,review,strict);
   try {
     const hp = actor.system.attributes?.hp?.max;
     if (hp > 0) await actor.update({"system.attributes.hp.value":hp});

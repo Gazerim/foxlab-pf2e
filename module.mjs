@@ -256,6 +256,7 @@ async function preview(raw, target = null) {
       (e.innate ? " · Innate · " + e.innate.origin : e.slot?.group === "archetype" ? " · Free Archetype " + e.slot.level : "")));
     details(box, "Руны и связи снаряжения", plan.gearSummary);
     details(box, "Книга формул", plan.formulaSummary);
+    details(box, "Подготовленные заклинания", plan.preparationSummary);
     details(box, "Проверить вручную", plan.review, true);
     box.append(node("p", "PF2e пересчитает показатели. Если в пакете нет нужного выбора, система может запросить его при импорте."));
     const footer = node("footer");
